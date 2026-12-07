@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { TossClient } from './lib/toss.mjs';
 import { MockClient } from './lib/mock.mjs';
 import { Market } from './lib/market.mjs';
+import { News } from './lib/news.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(ROOT, process.env.MOCK === '1' ? 'data-mock' : 'data');
@@ -99,11 +100,17 @@ const recordFail = (ip) => {
 
 // ---- 시세 ----
 const client = MOCK ? new MockClient() : new TossClient({ clientId: env.TOSS_CLIENT_ID, clientSecret: env.TOSS_CLIENT_SECRET, dataDir: DATA, log });
+// 시황: 유튜브 요약 Markdown 폴더 (선택)
+const news = new News(env.YT_SUMMARIES_DIR, env.YT_CHANNELS);
+if (env.YT_SUMMARIES_DIR && !news.enabled) console.warn('YT_SUMMARIES_DIR 폴더가 없어요. 시황 기능을 끕니다:', env.YT_SUMMARIES_DIR);
+else if (news.enabled) { try { log.info(`[news] 시황 요약 ${news.all().length}개`); } catch (e) { log.warn('[news] 요약 폴더를 읽지 못했어요', e.code || e.message); } }
 const market = new Market({ client, dataDir: DATA, log, defaultWatch: MOCK ? ['035420', '035720', 'TSLA', 'MSFT', 'QQQ', '069500'] : [] });
 
 // ---- SSE 브로드캐스트 (틱은 250ms 단위로 묶어서 전송) ----
 // 클라이언트별 역할을 기억해서, 게스트에게는 자기 관심종목 시세만 보낸다
 const sseClients = new Map(); // res -> role
+// 화면 파일이 바뀌면 열려 있는 페이지가 스스로 새로고침하도록, 시작 시점의 화면 버전을 알려준다
+const BUILD = String(Math.max(...fs.readdirSync(PUBLIC).map((f) => fs.statSync(path.join(PUBLIC, f)).mtimeMs)) | 0);
 const send = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 const broadcast = (event, data, role) => { for (const [res, r] of sseClients) if (!role || r === role) send(res, event, data); };
 let pendingTicks = new Map();
@@ -126,6 +133,29 @@ market.on('holdings', () => broadcast('holdings', market.holdings, 'owner'));
 market.on('meta', () => broadcast('meta', market.meta()));
 market.on('tags', (role = 'owner') => { const p = market.profile(role); broadcast('tags', { tags: p.tags, order: p.tagOrder }, role); });
 market.on('symbols', () => { for (const role of new Set(sseClients.values())) broadcast('snapshot', market.snapshot(role), role); });
+
+// 시황: 요약 폴더에 새 파일이 생기거나 바뀌면 열려 있는 화면에 바로 알려준다
+// fs.watch 로 즉시 감지하고, 놓치는 경우를 대비해 30초마다도 확인
+let newsSig = '';
+let newsTimer = null;
+const checkNews = () => {
+  clearTimeout(newsTimer);
+  newsTimer = setTimeout(() => {
+    let list;
+    try { list = news.list(); } catch (e) { return log.warn('[news] 목록 실패', e.code || e.message); }
+    const sig = list.items.map((x) => x.id + ':' + x.published + ':' + x.title + ':' + x.oneLine.length).join('|');
+    if (sig === newsSig) return;
+    const first = !newsSig;
+    newsSig = sig;
+    if (!first) { log.info(`[news] 시황 갱신 ${list.items.length}개`); broadcast('news', list); }
+  }, 800); // 요약기가 파일을 쓰는 중일 수 있어 잠깐 기다렸다가 읽기
+};
+if (news.enabled) {
+  checkNews();
+  try { fs.watch(news.dir, () => checkNews()).on('error', (e) => log.warn('[news] 폴더 감시 중단', e.code || e.message)); }
+  catch (e) { log.warn('[news] 폴더 감시 실패, 30초마다 확인해요', e.code || e.message); }
+  setInterval(checkNews, 30_000).unref();
+}
 setInterval(() => broadcast('ping', Date.now()), 25_000);
 
 // ---- HTTP ----
@@ -134,7 +164,7 @@ const SEC_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com; connect-src 'self'; frame-ancestors 'none'",
   ...(TLS ? { 'Strict-Transport-Security': 'max-age=15552000' } : {}),
 };
 
@@ -159,7 +189,7 @@ const serveFile = (res, file, extraHeaders = {}) => {
   });
 };
 
-const PUBLIC_FILES = new Set(['/login.html', '/login.js', '/style.css', '/icon.svg', '/manifest.webmanifest']);
+const PUBLIC_FILES = new Set(['/login.html', '/login.js', '/theme.js', '/style.css', '/icon.svg', '/manifest.webmanifest']);
 
 async function handler(req, res) {
   const url = new URL(req.url, 'http://x');
@@ -194,10 +224,19 @@ async function handler(req, res) {
   if (p === '/api/stream') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...SEC_HEADERS });
     res.write('retry: 3000\n\n');
+    send(res, 'build', BUILD);
     send(res, 'snapshot', market.snapshot(role));
     sseClients.set(res, role);
     req.on('close', () => sseClients.delete(res));
     return;
+  }
+  if (p === '/api/news') {
+    try { return json(res, 200, news.list()); }
+    catch (e) { log.warn('[news] 목록 실패', e.code || e.message); return json(res, 500, { error: '요약 폴더를 읽지 못했어요.' }); }
+  }
+  if (p === '/api/news/item') {
+    const it = news.get(String(url.searchParams.get('id') || ''));
+    return it ? json(res, 200, it) : json(res, 404, { error: '요약을 찾지 못했어요.' });
   }
   if (p === '/api/search') return json(res, 200, market.search(url.searchParams.get('q')));
   if (p === '/api/chart') {

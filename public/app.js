@@ -8,12 +8,13 @@ const S = {
   layout: [],          // 종목코드와 구분선({div,name})이 섞인 관심 탭 표시 순서
   meta: {},
   tab: 'watch',      // 접속 시 항상 관심종목부터
-  sort: localStorage.getItem('sort') || 'default',
+  sort: 'default',     // 정렬 메뉴는 없앰 (항상 내가 정한 순서)
   detail: null,        // { symbol, iv }
   tags: {},            // symbol -> [tag]
   tagFilter: null,     // 선택된 태그 (관심/보유 탭 공통)
   tagOrder: [],        // 태그 표시 순위 (태그 탭에서 지정)
   me: { role: 'owner' }, // guest = 관심종목만 (보유·자산 탭 숨김)
+  news: { enabled: false, on: false, items: [], channel: null, loaded: 0 }, // 시황 (유튜브 요약)
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -50,9 +51,6 @@ const holdMap = () => new Map(S.holdings.items.map((h) => [h.symbol, h]));
 
 function sorted(symbols) {
   const list = symbols.map((s) => S.quotes.get(s)).filter(Boolean);
-  if (S.sort === 'pct-desc') list.sort((a, b) => (b.changePct ?? -1e9) - (a.changePct ?? -1e9));
-  else if (S.sort === 'pct-asc') list.sort((a, b) => (a.changePct ?? 1e9) - (b.changePct ?? 1e9));
-  else if (S.sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
   return list;
 }
 
@@ -158,7 +156,7 @@ function sectionHtml(title, allSymbols, kind) {
   }
   const chip = f ? `<button class="filter-chip" data-clear-tag>#${esc(f)} <b>×</b></button>` : '';
   const addDiv = canReorder() && !f ? `<button class="add-div" data-add-div>+ 구분선</button>` : '';
-  return `<section class="section"><div class="sec-head"><div>${title}<span>${symbols.length}${f ? ' / ' + allSymbols.length : ''}</span></div>${chip}${addDiv}</div>${body}</section>`;
+  return `<section class="section"><div class="sec-head shade"><div>${title}<span>${symbols.length}${f ? ' / ' + allSymbols.length : ''}</span></div>${chip}${addDiv}</div>${body}</section>`;
 }
 
 // 자산 탭: 종목별 평가금액·손익 (현재가 기준으로 실시간 재계산)
@@ -214,7 +212,7 @@ function patchAssetRow(symbol) {
 // 현재 탭 종목들의 태그 목록 (개수 포함). 데스크탑은 오른쪽 패널, 모바일은 상단 칩 바
 function renderTagPanel() {
   const el = $('#tagpanel');
-  if (S.tab === 'asset' || S.tab === 'tag') { el.hidden = true; return; }
+  if (S.tab === 'asset' || S.tab === 'tag' || (S.news.on && S.news.enabled)) { el.hidden = true; return; }
   const syms = S.watchlist;
   const count = new Map();
   for (const s of syms) for (const t of tagsOf(s)) count.set(t, (count.get(t) || 0) + 1);
@@ -243,11 +241,14 @@ function render() {
   const watchSyms = S.watchlist;
   $('#cnt-watch').textContent = watchSyms.length || '';
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === S.tab);
-  $('#sort').value = S.sort;
+  const newsOn = S.tab === 'watch' && S.news.on && S.news.enabled;
+  $('#news-btn').classList.toggle('on', newsOn);
+  document.body.classList.toggle('news-on', newsOn);
 
-  $('#sort').hidden = S.tab !== 'watch';
+  $('#news-btn').hidden = !S.news.enabled;
   let html = '';
-  if (S.tab === 'watch') html = sectionHtml('관심 종목', watchSyms, 'watch');
+  if (newsOn) html = newsHtml();
+  else if (S.tab === 'watch') html = sectionHtml('관심 종목', watchSyms, 'watch');
   else if (S.tab === 'tag') html = tagPageHtml();
   else html = assetHtml();
   $('#lists').innerHTML = html;
@@ -483,7 +484,7 @@ function drawCandles() {
   let grid = '';
   for (let i = 0; i <= 3; i++) {
     const v = lo + padY + ((hi - lo - 2 * padY) * i) / 3, yy = y(v).toFixed(1);
-    grid += `<line x1="0" x2="${plotW}" y1="${yy}" y2="${yy}" stroke="#22232c"/><text x="${plotW + 6}" y="${(+yy + 4).toFixed(1)}" class="ax">${esc(fmtAxis(v, q?.currency))}</text>`;
+    grid += `<line x1="0" x2="${plotW}" y1="${yy}" y2="${yy}" style="stroke:var(--grid)"/><text x="${plotW + 6}" y="${(+yy + 4).toFixed(1)}" class="ax">${esc(fmtAxis(v, q?.currency))}</text>`;
   }
   // 시간축 라벨: 분봉은 시:분 (날짜가 바뀌는 봉은 월/일), 일·주봉은 월/일, 월봉은 연.월
   const multiDay = isMin(iv) && pts[0].d !== pts.at(-1).d;
@@ -496,7 +497,7 @@ function drawCandles() {
   const xl = labelAt.map((i) => `<text x="${Math.min(Math.max(x(i), 20), plotW - 20).toFixed(1)}" y="${H - 4}" class="ax" text-anchor="middle">${esc(fmtX(pts[i], i))}</text>`).join('');
   // 분봉에서 영업일이 바뀌는 지점에 세로 구분선
   let daySep = '';
-  if (multiDay) pts.forEach((p, i) => { if (i && pts[i - 1].d !== p.d) daySep += `<line x1="${(i * step).toFixed(1)}" x2="${(i * step).toFixed(1)}" y1="0" y2="${volBot}" stroke="#2c2d38" stroke-dasharray="2 3"/>`; });
+  if (multiDay) pts.forEach((p, i) => { if (i && pts[i - 1].d !== p.d) daySep += `<line x1="${(i * step).toFixed(1)}" x2="${(i * step).toFixed(1)}" y1="0" y2="${volBot}" style="stroke:var(--grid-2)" stroke-dasharray="2 3"/>`; });
 
   let bodies = '', vols = '';
   pts.forEach((p, i) => {
@@ -510,9 +511,9 @@ function drawCandles() {
   const lastTag = `<line x1="0" x2="${plotW}" y1="${lastY}" y2="${lastY}" stroke="${lastC}" stroke-opacity="0.5" stroke-dasharray="1 3"/><rect x="${plotW + 1}" y="${+lastY - 9}" width="${axisW - 2}" height="18" rx="4" fill="${lastC}"/><text x="${plotW + 6}" y="${+lastY + 4}" class="ax last">${esc(fmtAxis(last.c, q?.currency))}</text>`;
 
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
-    ${grid}<line x1="0" x2="${plotW}" y1="${volTop - 5}" y2="${volTop - 5}" stroke="#22232c"/>
+    ${grid}<line x1="0" x2="${plotW}" y1="${volTop - 5}" y2="${volTop - 5}" style="stroke:var(--grid)"/>
     ${daySep}${vols}${bodies}${lastTag}${xl}
-    <g id="xh" visibility="hidden"><line id="xh-v" y1="0" y2="${volBot}" stroke="#6b6c78" stroke-dasharray="2 3"/><line id="xh-h" x1="0" x2="${plotW}" stroke="#6b6c78" stroke-dasharray="2 3"/></g>
+    <g id="xh" visibility="hidden"><line id="xh-v" y1="0" y2="${volBot}" style="stroke:var(--cross)" stroke-dasharray="2 3"/><line id="xh-h" x1="0" x2="${plotW}" style="stroke:var(--cross)" stroke-dasharray="2 3"/></g>
   </svg><div class="tip num" id="tip" hidden></div><div class="unit">${IV_LABEL[iv]}</div>`;
 
   const hiV = Math.max(...pts.map((p) => p.h)), loV = Math.min(...pts.map((p) => p.l));
@@ -651,9 +652,16 @@ function applyQuote(q) {
   const cur = S.quotes.get(q.symbol);
   S.quotes.set(q.symbol, cur ? Object.assign(cur, q) : q);
 }
+let pageBuild = null;
 function connect() {
   es?.close();
   es = new EventSource('/api/stream');
+  // 서버의 화면 버전이 이 페이지와 다르면(업데이트 후 재시작) 새로고침
+  es.addEventListener('build', (e) => {
+    const b = JSON.parse(e.data);
+    if (pageBuild && b !== pageBuild && !reader && !S.detail) location.reload();
+    pageBuild = b;
+  });
   es.addEventListener('snapshot', (e) => {
     const d = JSON.parse(e.data);
     for (const q of d.quotes) applyQuote(q);
@@ -663,6 +671,8 @@ function connect() {
     if (S.detail && !S.quotes.has(S.detail.symbol)) closeDetail();
     else if (S.detail) renderDetail();
   });
+  // 시황: 새 요약이 생기면 서버가 바로 밀어준다
+  es.addEventListener('news', (e) => { applyNews(JSON.parse(e.data)); });
   es.addEventListener('ticks', (e) => {
     for (const q of JSON.parse(e.data)) {
       const prevPC = S.quotes.get(q.symbol)?.prevClose;
@@ -671,7 +681,6 @@ function connect() {
       patchRow(cur);
       if (S.tab === 'asset') patchAssetRow(q.symbol);
     }
-    if (S.tab === 'watch' && S.sort.startsWith('pct')) scheduleResort();
   });
 
   es.addEventListener('holdings', (e) => {
@@ -695,19 +704,21 @@ function connect() {
   };
 }
 
-let resortTimer;
-function scheduleResort() {
-  if (resortTimer) return;
-  resortTimer = setTimeout(() => { resortTimer = null; render(); }, 3000);
-}
 
 // ---------------- events ----------------
 $('#tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-tab]');
   if (!b) return;
-  S.tab = b.dataset.tab; render();
+  S.tab = b.dataset.tab; S.news.on = false; render();
 });
-$('#sort').addEventListener('change', (e) => { S.sort = e.target.value; localStorage.setItem('sort', S.sort); render(); });
+$('#news-btn').addEventListener('click', () => {
+  // 시황 ↔ 관심종목 전환 (다른 탭에 있었으면 시황으로)
+  S.news.on = !(S.news.on && S.tab === 'watch');
+  S.tab = 'watch';
+  if (S.news.on) { loadNews(); markNewsSeen(); }
+  render();
+  scrollTo({ top: 0 });
+});
 $('#lists').addEventListener('click', (e) => {
   const tg = e.target.closest('[data-tag]');
   if (tg) { e.stopPropagation(); return setTagFilter(tg.dataset.tag); }
@@ -719,6 +730,10 @@ $('#lists').addEventListener('click', (e) => {
   if (e.target.closest('[data-add-div]')) return addDivider();
   const dv = e.target.closest('.drow');
   if (dv) return editDivider(dv.dataset.div);
+  const nc = e.target.closest('[data-news-ch]');
+  if (nc) { S.news.channel = nc.dataset.newsCh || null; render(); return scrollTo({ top: 0 }); }
+  const na = e.target.closest('[data-news]');
+  if (na) return openReader(na.dataset.news);
   const r = e.target.closest('.row, .arow');
   if (r) openDetail(r.dataset.sym);
 });
@@ -884,7 +899,7 @@ $('#sheet').addEventListener('keydown', (e) => {
     saveTags(sym, cur.slice(0, -1));
   }
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (S.detail) closeDetail(); $('#results').hidden = true; } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (reader) return closeReader(); if (S.detail) closeDetail(); $('#results').hidden = true; } });
 
 $('#q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 180); });
 $('#q').addEventListener('focus', () => { if ($('#q').value.trim()) doSearch(); });
@@ -914,12 +929,15 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   if (!es || es.readyState === 2) connect();
   if (chart) resyncChart();
+  if (S.news.on) loadNews();
 });
 
 setInterval(() => { if (S.meta.sessions) renderStatus(); }, 10_000);
 const clock = () => { $('#clock').textContent = new Date().toLocaleTimeString('en-GB', { hour12: false }); };
 setInterval(clock, 1000); clock();
 connect();
+loadNews();
+setInterval(() => { if (S.news.on && !document.hidden) loadNews(); }, 5 * 60_000);
 
 async function renameTag(from) {
   const to = prompt(`'${from}' 태그의 새 이름 (같은 이름의 태그가 있으면 합쳐져요)`, from);
@@ -936,3 +954,200 @@ async function deleteTag(name) {
     if (S.tagFilter === name) S.tagFilter = null;
   } catch (e) { alert(e.message); }
 }
+
+// ---------------- 시황 (유튜브 영상 요약) ----------------
+const KST = (ms, withTime) => {
+  const d = new Date(ms + 9 * 3600e3);
+  const date = `${d.getUTCFullYear()}년 ${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일`;
+  return withTime ? `${date} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}` : date;
+};
+function relTime(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return '방금';
+  if (m < 60) return `${m}분 전`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)}시간 전`;
+  if (m < 7 * 24 * 60) return `${Math.floor(m / 1440)}일 전`;
+  return KST(ms);
+}
+const thumb = (id, q = 'mqdefault') => (id ? `https://i.ytimg.com/vi/${encodeURIComponent(id)}/${q}.jpg` : '');
+
+async function loadNews() {
+  try { applyNews(await api('/api/news'), true); }
+  catch { /* 네트워크 오류는 다음 주기에 다시 */ }
+}
+// 안 읽은 새 요약이 있으면 시황 버튼에 점 표시 (마지막으로 시황을 본 시점 기준)
+function markNewsSeen() {
+  const top = S.news.items[0]?.published || 0;
+  if (top > (+localStorage.getItem('newsSeen') || 0)) localStorage.setItem('newsSeen', top);
+  $('#news-btn').classList.remove('unread');
+}
+function applyNews(d, quiet) {
+  const prevIds = new Set(S.news.items.map((x) => x.id));
+  S.news.enabled = !!d.enabled;
+  S.news.items = d.items || [];
+  S.news.order = d.channels || [];
+  const fresh = S.news.loaded && !quiet ? S.news.items.filter((x) => !prevIds.has(x.id)).map((x) => x.id) : [];
+  S.news.fresh = new Set(fresh);
+  S.news.loaded = Date.now();
+  const seen = +localStorage.getItem('newsSeen') || 0;
+  if (S.news.on && S.tab === 'watch') markNewsSeen();
+  else $('#news-btn').classList.toggle('unread', (S.news.items[0]?.published || 0) > seen);
+  if (!S.news.enabled) S.news.on = false;
+  if (sseOk || S.news.on) render(); // 첫 시세가 오기 전엔 빈 목록을 그리지 않는다
+  else $('#news-btn').hidden = !S.news.enabled;
+}
+
+function newsChannels() {
+  const order = [...(S.news.order || [])]; // .env 의 YT_CHANNELS 순서 먼저, 나머지는 최근 글 순
+  for (const it of S.news.items) if (!order.includes(it.channel)) order.push(it.channel);
+  return order;
+}
+function newsCard(it) {
+  const img = thumb(it.videoId);
+  return `<button class="nw-card${S.news.fresh?.has(it.id) ? ' fresh' : ''}" data-news="${esc(it.id)}">
+    <div class="nw-thumb">${img ? `<img src="${img}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</div>
+    <div class="nw-txt">
+      <div class="nw-eyebrow"><b>${esc(it.channel)}</b><span>${esc(relTime(it.published))}</span><span>${esc(KST(it.published, true))}</span></div>
+      <div class="nw-title">${esc(it.title)}</div>
+      ${it.oneLine ? `<div class="nw-one">${esc(it.oneLine)}</div>` : ''}
+    </div>
+  </button>`;
+}
+function newsHtml() {
+  const chs = newsChannels();
+  if (S.news.channel && !chs.includes(S.news.channel)) S.news.channel = null;
+  const cur = S.news.channel;
+  const chips = `<div class="nw-chips">
+    <button class="nw-chip${!cur ? ' on' : ''}" data-news-ch="">전체</button>
+    ${chs.map((c) => `<button class="nw-chip${c === cur ? ' on' : ''}" data-news-ch="${esc(c)}">${esc(c)}</button>`).join('')}
+  </div>`;
+  if (!S.news.loaded) return chips + '<div class="section"><div class="empty-sec">불러오는 중…</div></div>';
+  if (!S.news.items.length) return chips + '<div class="section"><div class="empty-sec">아직 요약된 영상이 없어요</div></div>';
+  // 채널로 묶지 않고 최신 영상부터 한 줄씩
+  const list = cur ? S.news.items.filter((x) => x.channel === cur) : S.news.items;
+  return chips + `<section class="section nw-sec"><div class="nw-list">${list.map((x) => newsCard(x)).join('')}</div></section>`;
+}
+
+// 요약 Markdown → HTML (제목·목록·굵게만). 먼저 이스케이프한 뒤 서식을 입힌다
+function mdInline(t) {
+  return esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+function mdToHtml(md) {
+  const out = [];
+  const stack = []; // 열린 <ul> 들의 들여쓰기
+  let para = [];
+  const flushPara = () => { if (para.length) { out.push(`<p class="ar-p">${mdInline(para.join(' '))}</p>`); para = []; } };
+  const closeLists = (to = -1) => { while (stack.length && stack[stack.length - 1] > to) { out.push('</li></ul>'); stack.pop(); } };
+  for (const raw of md.split('\n')) {
+    const line = raw.replace(/\s+$/, '');
+    const li = line.match(/^(\s*)[-*]\s+(.*)$/);
+    const h = line.match(/^(#{2,4})\s+(.*)$/);
+    if (!line.trim()) { flushPara(); continue; }
+    if (h) {
+      flushPara(); closeLists();
+      out.push(h[1].length === 2 ? `<h2 class="ar-h2">${mdInline(h[2])}</h2>` : `<h3 class="ar-h3">${mdInline(h[2])}</h3>`);
+    } else if (li) {
+      flushPara();
+      const ind = li[1].replace(/\t/g, '  ').length;
+      const top = stack[stack.length - 1];
+      if (!stack.length || ind > top) { out.push(`<ul class="ar-ul">`); stack.push(ind); }
+      else { closeLists(ind); if (stack.length && stack[stack.length - 1] < ind) { out.push('<ul class="ar-ul">'); stack.push(ind); } else out.push('</li>'); }
+      out.push(`<li>${mdInline(li[2])}`);
+    } else {
+      if (stack.length) { closeLists(); }
+      para.push(line.trim());
+    }
+  }
+  flushPara(); closeLists();
+  return out.join('');
+}
+
+let reader = null; // { id }
+// replace: 리더 안에서 다른 글로 넘어갈 때 (뒤로가기 기록을 쌓지 않음)
+async function openReader(id, replace) {
+  const el = $('#reader');
+  reader = { id };
+  if (replace) history.replaceState({ reader: id }, '');
+  else history.pushState({ reader: id }, '');
+  el.innerHTML = readerShell('<div class="ar-loading">불러오는 중…</div>');
+  el.hidden = false;
+  el.scrollTop = 0;
+  document.documentElement.classList.add('reading');
+  requestAnimationFrame(() => el.classList.add('show'));
+  try {
+    const it = await api('/api/news/item?id=' + encodeURIComponent(id));
+    if (reader?.id !== id) return;
+    el.innerHTML = readerShell(articleHtml(it));
+    // 고화질 썸네일이 없는 영상은 기본 썸네일로
+    const img = $('.ar-hero img', el);
+    if (img) img.addEventListener('error', () => { img.src = thumb(it.videoId, 'hqdefault'); }, { once: true });
+  } catch (e) {
+    if (reader?.id === id) el.innerHTML = readerShell(`<div class="ar-loading">${esc(e.message || '불러오지 못했어요')}</div>`);
+  }
+}
+function readerShell(inner) {
+  return `<nav class="ar-nav"><div class="ar-nav-in">
+      <button class="ar-back" data-reader-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>시황</button>
+      <span class="ar-brand">Cash flow matters</span>
+    </div></nav>
+    <main class="ar-main">${inner}</main>`;
+}
+function articleHtml(it) {
+  // 한 줄 요약은 부제로 쓰고 본문에서는 뺀다
+  const body = it.body.replace(/^## 한 줄 요약\s*\n+[^\n]*\n*/m, '');
+  const others = S.news.items.filter((x) => x.channel === it.channel && x.id !== it.id).slice(0, 3);
+  return `<article class="ar">
+      <div class="ar-head">
+        <div class="ar-eyebrow">${esc(it.channel)}</div>
+        <div class="ar-date">${esc(KST(it.published, true))}</div>
+        <h1 class="ar-h1">${esc(it.title)}</h1>
+        ${it.oneLine ? `<div class="ar-sub">${mdInline(it.oneLine)}</div>` : ''}
+        <div class="ar-share">
+          ${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" aria-label="YouTube에서 보기" title="YouTube에서 보기"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M23 7.2a3 3 0 0 0-2.1-2.1C19 4.6 12 4.6 12 4.6s-7 0-8.9.5A3 3 0 0 0 1 7.2 31 31 0 0 0 .6 12a31 31 0 0 0 .4 4.8 3 3 0 0 0 2.1 2.1c1.9.5 8.9.5 8.9.5s7 0 8.9-.5a3 3 0 0 0 2.1-2.1 31 31 0 0 0 .4-4.8 31 31 0 0 0-.4-4.8zM9.7 15.1V8.9l5.8 3.1-5.8 3.1z"/></svg></a>
+          <button data-copy="${esc(it.url)}" aria-label="링크 복사" title="링크 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></button>` : ''}
+        </div>
+      </div>
+      ${it.videoId ? `<figure class="ar-hero"><a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer"><img src="${thumb(it.videoId, 'maxresdefault')}" alt="" referrerpolicy="no-referrer"><span class="ar-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span></a>
+        <figcaption>${esc(it.channel)} · ${esc(KST(it.published, true))} 게시 영상을 자막 기반으로 자동 요약했어요. 수치에 오류가 있을 수 있어요.</figcaption></figure>` : ''}
+      <div class="ar-body">${mdToHtml(body)}</div>
+      ${others.length ? `<section class="ar-more"><h2 class="ar-more-h">${esc(it.channel)}의 다른 요약</h2>
+        ${others.map((x) => `<button class="ar-more-item" data-news="${esc(x.id)}">
+          <div class="ar-more-img">${x.videoId ? `<img src="${thumb(x.videoId)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</div>
+          <div><div class="ar-more-date">${esc(KST(x.published))}</div><div class="ar-more-t">${esc(x.title)}</div></div>
+        </button>`).join('')}
+      </section>` : ''}
+    </article>`;
+}
+function closeReader(fromPop) {
+  if (!reader) return;
+  if (!fromPop && history.state?.reader) { history.back(); return; } // popstate 에서 마저 닫는다
+  reader = null;
+  const el = $('#reader');
+  el.classList.remove('show');
+  document.documentElement.classList.remove('reading');
+  setTimeout(() => { if (!reader) { el.hidden = true; el.innerHTML = ''; } }, 220);
+}
+addEventListener('popstate', (e) => {
+  if (e.state?.reader) { if (!reader || reader.id !== e.state.reader) { history.back(); } return; }
+  closeReader(true);
+});
+$('#reader').addEventListener('click', async (e) => {
+  if (e.target.closest('[data-reader-close]')) return closeReader();
+  const cp = e.target.closest('[data-copy]');
+  if (cp) {
+    try { await navigator.clipboard.writeText(cp.dataset.copy); cp.classList.add('done'); setTimeout(() => cp.classList.remove('done'), 1200); }
+    catch { prompt('링크', cp.dataset.copy); }
+    return;
+  }
+  const more = e.target.closest('[data-news]');
+  if (more) openReader(more.dataset.news, true);
+});
+
+// ---------------- 다크 / 라이트 모드 (KR·US 상태를 누르면 전환) ----------------
+$('#status').addEventListener('click', () => {
+  const light = document.documentElement.dataset.theme !== 'light';
+  if (light) document.documentElement.dataset.theme = 'light';
+  else delete document.documentElement.dataset.theme;
+  localStorage.setItem('theme', light ? 'light' : 'dark');
+  applyThemeColor();
+});
