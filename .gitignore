@@ -1,0 +1,6 @@
+.env
+data/
+data-mock/
+*.log
+.DS_Store
+node_modules/

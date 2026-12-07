@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0e12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="시세">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<title>Cash flow matters</title>
+</head>
+<body>
+<header class="top">
+  <div class="top-row">
+    <div class="brand"><img src="/icon.svg" width="22" height="22" alt="">Cash flow matters</div>
+    <span class="guest-badge" id="guest-badge" hidden>게스트</span>
+    <span class="status" id="status" title=""><i></i><span>연결 중</span></span>
+    <div class="spacer"></div>
+    <span class="clock" id="clock"></span>
+    <button class="icon-btn" id="logout" title="로그아웃" aria-label="로그아웃">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+    </button>
+  </div>
+  <div class="tabs-row">
+    <div class="tabs" id="tabs">
+      <button data-tab="watch" class="on">관심<b id="cnt-watch"></b></button>
+      <button data-tab="asset">자산</button>
+      <button data-tab="tag">tag</button>
+    </div>
+    <select class="sort" id="sort" aria-label="정렬">
+      <option value="default">기본순</option>
+      <option value="pct-desc">상승률순</option>
+      <option value="pct-asc">하락률순</option>
+      <option value="name">이름순</option>
+    </select>
+    <div class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="q" type="search" placeholder="종목 추가" autocomplete="off" spellcheck="false">
+      <div class="results" id="results" hidden></div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="banner" id="banner" hidden></div>
+  <div class="layout">
+    <div class="content">
+      <div class="summary" id="summary" hidden></div>
+      <div id="lists"></div>
+    </div>
+    <aside class="tagpanel" id="tagpanel" hidden></aside>
+  </div>
+</main>
+
+<div class="sheet-bg" id="sheet-bg" hidden></div>
+<div class="sheet" id="sheet" hidden role="dialog" aria-modal="true"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "name": "toss-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "토스증권 Open API 기반 보유/관심 종목 실시간 시세 대시보드",
+  "scripts": {
+    "start": "node server.mjs",
+    "mock": "MOCK=1 node server.mjs"
+  },
+  "engines": { "node": ">=22" }
+}
