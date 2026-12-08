@@ -132,6 +132,7 @@ setInterval(() => {
 market.on('holdings', () => broadcast('holdings', market.holdings, 'owner'));
 market.on('meta', () => broadcast('meta', market.meta()));
 market.on('tags', (role = 'owner') => { const p = market.profile(role); broadcast('tags', { tags: p.tags, order: p.tagOrder }, role); });
+market.on('stars', (role = 'owner') => broadcast('stars', market.profile(role).stars, role));
 market.on('symbols', () => { for (const role of new Set(sseClients.values())) broadcast('snapshot', market.snapshot(role), role); });
 
 // 시황: 요약 폴더에 새 파일이 생기거나 바뀌면 열려 있는 화면에 바로 알려준다
@@ -231,8 +232,13 @@ async function handler(req, res) {
     return;
   }
   if (p === '/api/news') {
-    try { return json(res, 200, news.list()); }
+    try { return json(res, 200, { ...news.list(), stars: prof.stars }); }
     catch (e) { log.warn('[news] 목록 실패', e.code || e.message); return json(res, 500, { error: '요약 폴더를 읽지 못했어요.' }); }
+  }
+  if (p === '/api/news/star' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    try { prof.setStar(String(body.id || ''), !!body.on); return json(res, 200, { ok: true }); }
+    catch (e) { return json(res, 400, { error: e.message }); }
   }
   if (p === '/api/news/item') {
     const it = news.get(String(url.searchParams.get('id') || ''));

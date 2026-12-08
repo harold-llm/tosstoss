@@ -14,7 +14,7 @@ const S = {
   tagFilter: null,     // 선택된 태그 (관심/보유 탭 공통)
   tagOrder: [],        // 태그 표시 순위 (태그 탭에서 지정)
   me: { role: 'owner' }, // guest = 관심종목만 (보유·자산 탭 숨김)
-  news: { enabled: false, on: false, items: [], channel: null, loaded: 0 }, // 시황 (유튜브 요약)
+  news: { enabled: false, on: false, items: [], channel: null, loaded: 0, stars: new Set() }, // 시황 (유튜브 요약)
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -673,6 +673,7 @@ function connect() {
   });
   // 시황: 새 요약이 생기면 서버가 바로 밀어준다
   es.addEventListener('news', (e) => { applyNews(JSON.parse(e.data)); });
+  es.addEventListener('stars', (e) => { S.news.stars = new Set(JSON.parse(e.data)); refreshStars(); });
   es.addEventListener('ticks', (e) => {
     for (const q of JSON.parse(e.data)) {
       const prevPC = S.quotes.get(q.symbol)?.prevClose;
@@ -730,6 +731,8 @@ $('#lists').addEventListener('click', (e) => {
   if (e.target.closest('[data-add-div]')) return addDivider();
   const dv = e.target.closest('.drow');
   if (dv) return editDivider(dv.dataset.div);
+  const sb = e.target.closest('[data-star]');
+  if (sb) return toggleStar(sb.dataset.star);
   const nc = e.target.closest('[data-news-ch]');
   if (nc) { S.news.channel = nc.dataset.newsCh || null; render(); return scrollTo({ top: 0 }); }
   const na = e.target.closest('[data-news]');
@@ -899,6 +902,11 @@ $('#sheet').addEventListener('keydown', (e) => {
     saveTags(sym, cur.slice(0, -1));
   }
 });
+// 별표는 span 이라 키보드(Enter·Space)로도 누를 수 있게
+document.addEventListener('keydown', (e) => {
+  const sb = (e.key === 'Enter' || e.key === ' ') && e.target.closest?.('[data-star]');
+  if (sb) { e.preventDefault(); e.stopPropagation(); toggleStar(sb.dataset.star); }
+}, true);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (reader) return closeReader(); if (S.detail) closeDetail(); $('#results').hidden = true; } });
 
 $('#q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 180); });
@@ -977,7 +985,7 @@ async function loadNews() {
 }
 // 안 읽은 새 요약이 있으면 시황 버튼에 점 표시 (마지막으로 시황을 본 시점 기준)
 function markNewsSeen() {
-  const top = S.news.items[0]?.published || 0;
+  const top = S.news.items[0]?.arrived || 0;
   if (top > (+localStorage.getItem('newsSeen') || 0)) localStorage.setItem('newsSeen', top);
   $('#news-btn').classList.remove('unread');
 }
@@ -986,12 +994,13 @@ function applyNews(d, quiet) {
   S.news.enabled = !!d.enabled;
   S.news.items = d.items || [];
   S.news.order = d.channels || [];
+  if (Array.isArray(d.stars)) S.news.stars = new Set(d.stars);
   const fresh = S.news.loaded && !quiet ? S.news.items.filter((x) => !prevIds.has(x.id)).map((x) => x.id) : [];
   S.news.fresh = new Set(fresh);
   S.news.loaded = Date.now();
   const seen = +localStorage.getItem('newsSeen') || 0;
   if (S.news.on && S.tab === 'watch') markNewsSeen();
-  else $('#news-btn').classList.toggle('unread', (S.news.items[0]?.published || 0) > seen);
+  else $('#news-btn').classList.toggle('unread', (S.news.items[0]?.arrived || 0) > seen);
   if (!S.news.enabled) S.news.on = false;
   if (sseOk || S.news.on) render(); // 첫 시세가 오기 전엔 빈 목록을 그리지 않는다
   else $('#news-btn').hidden = !S.news.enabled;
@@ -1007,24 +1016,53 @@ function newsCard(it) {
   return `<button class="nw-card${S.news.fresh?.has(it.id) ? ' fresh' : ''}" data-news="${esc(it.id)}">
     <div class="nw-thumb">${img ? `<img src="${img}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</div>
     <div class="nw-txt">
-      <div class="nw-eyebrow"><b>${esc(it.channel)}</b><span>${esc(relTime(it.published))}</span><span>${esc(KST(it.published, true))}</span></div>
+      ${starBtn(it.id)}
+      <div class="nw-eyebrow"><b>${esc(it.channel)}</b><span>${esc(relTime(it.arrived))}</span><span>${esc(KST(it.arrived, true))}</span></div>
       <div class="nw-title">${esc(it.title)}</div>
       ${it.oneLine ? `<div class="nw-one">${esc(it.oneLine)}</div>` : ''}
     </div>
   </button>`;
 }
+// ---- 별표: 다시 볼 요약 모아두기 (계정별로 서버에 저장, 다른 기기와 실시간 동기화)
+const STAR_CH = '*star';
+const STAR_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z"/></svg>';
+function starBtn(id, cls = 'nw-star') {
+  const on = S.news.stars.has(id);
+  return `<span class="${cls}${on ? ' on' : ''}" role="button" tabindex="0" data-star="${esc(id)}" aria-pressed="${on}" aria-label="${on ? '별표 해제' : '별표'}" title="${on ? '별표 해제' : '별표'}">${STAR_SVG}</span>`;
+}
+async function toggleStar(id) {
+  const on = !S.news.stars.has(id);
+  on ? S.news.stars.add(id) : S.news.stars.delete(id);
+  refreshStars();
+  try { await api('/api/news/star', { method: 'POST', body: { id, on } }); }
+  catch (err) { on ? S.news.stars.delete(id) : S.news.stars.add(id); refreshStars(); alert(err.message || '별표를 저장하지 못했어요'); }
+}
+// 목록 전체를 다시 그리지 않고 별 모양만 바꾼다 (별표 탭에서는 목록에서 빠져야 하니 다시 그림)
+function refreshStars() {
+  for (const el of document.querySelectorAll('[data-star]')) {
+    const on = S.news.stars.has(el.dataset.star);
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-pressed', on);
+    el.setAttribute('aria-label', on ? '별표 해제' : '별표');
+    el.title = on ? '별표 해제' : '별표';
+  }
+  if (S.news.on && S.news.channel === STAR_CH) render();
+}
 function newsHtml() {
   const chs = newsChannels();
-  if (S.news.channel && !chs.includes(S.news.channel)) S.news.channel = null;
+  if (S.news.channel && S.news.channel !== STAR_CH && !chs.includes(S.news.channel)) S.news.channel = null;
   const cur = S.news.channel;
   const chips = `<div class="nw-chips">
     <button class="nw-chip${!cur ? ' on' : ''}" data-news-ch="">전체</button>
     ${chs.map((c) => `<button class="nw-chip${c === cur ? ' on' : ''}" data-news-ch="${esc(c)}">${esc(c)}</button>`).join('')}
+    <button class="nw-chip nw-chip-star${cur === STAR_CH ? ' on' : ''}" data-news-ch="${STAR_CH}">${STAR_SVG}별표</button>
   </div>`;
   if (!S.news.loaded) return chips + '<div class="section"><div class="empty-sec">불러오는 중…</div></div>';
   if (!S.news.items.length) return chips + '<div class="section"><div class="empty-sec">아직 요약된 영상이 없어요</div></div>';
   // 채널로 묶지 않고 최신 영상부터 한 줄씩
-  const list = cur ? S.news.items.filter((x) => x.channel === cur) : S.news.items;
+  const list = cur === STAR_CH ? S.news.items.filter((x) => S.news.stars.has(x.id))
+    : cur ? S.news.items.filter((x) => x.channel === cur) : S.news.items;
+  if (cur === STAR_CH && !list.length) return chips + '<div class="section"><div class="empty-sec">별표한 요약이 없어요<br><span class="nw-hint">다시 볼 글의 ☆를 눌러 모아두세요</span></div></div>';
   return chips + `<section class="section nw-sec"><div class="nw-list">${list.map((x) => newsCard(x)).join('')}</div></section>`;
 }
 
@@ -1103,6 +1141,7 @@ function articleHtml(it) {
         <h1 class="ar-h1">${esc(it.title)}</h1>
         ${it.oneLine ? `<div class="ar-sub">${mdInline(it.oneLine)}</div>` : ''}
         <div class="ar-share">
+          ${starBtn(it.id, 'ar-star')}
           ${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" aria-label="YouTube에서 보기" title="YouTube에서 보기"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M23 7.2a3 3 0 0 0-2.1-2.1C19 4.6 12 4.6 12 4.6s-7 0-8.9.5A3 3 0 0 0 1 7.2 31 31 0 0 0 .6 12a31 31 0 0 0 .4 4.8 3 3 0 0 0 2.1 2.1c1.9.5 8.9.5 8.9.5s7 0 8.9-.5a3 3 0 0 0 2.1-2.1 31 31 0 0 0 .4-4.8 31 31 0 0 0-.4-4.8zM9.7 15.1V8.9l5.8 3.1-5.8 3.1z"/></svg></a>
           <button data-copy="${esc(it.url)}" aria-label="링크 복사" title="링크 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></button>` : ''}
         </div>
@@ -1113,7 +1152,7 @@ function articleHtml(it) {
       ${others.length ? `<section class="ar-more"><h2 class="ar-more-h">${esc(it.channel)}의 다른 요약</h2>
         ${others.map((x) => `<button class="ar-more-item" data-news="${esc(x.id)}">
           <div class="ar-more-img">${x.videoId ? `<img src="${thumb(x.videoId)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</div>
-          <div><div class="ar-more-date">${esc(KST(x.published))}</div><div class="ar-more-t">${esc(x.title)}</div></div>
+          <div><div class="ar-more-date">${esc(KST(x.arrived))}</div><div class="ar-more-t">${esc(x.title)}</div></div>
         </button>`).join('')}
       </section>` : ''}
     </article>`;
@@ -1133,6 +1172,8 @@ addEventListener('popstate', (e) => {
 });
 $('#reader').addEventListener('click', async (e) => {
   if (e.target.closest('[data-reader-close]')) return closeReader();
+  const sb = e.target.closest('[data-star]');
+  if (sb) return toggleStar(sb.dataset.star);
   const cp = e.target.closest('[data-copy]');
   if (cp) {
     try { await navigator.clipboard.writeText(cp.dataset.copy); cp.classList.add('done'); setTimeout(() => cp.classList.remove('done'), 1200); }

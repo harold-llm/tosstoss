@@ -644,3 +644,18 @@ html[data-theme="light"] .nw-card .nw-thumb { background: #e7e8ec; }
 .news-btn.unread::after { content: ''; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--up); }
 .nw-card.fresh { animation: nwfresh 2.4s ease-out; }
 @keyframes nwfresh { 0%, 30% { background: var(--down-bg); } 100% { background: transparent; } }
+
+/* ---------- v21: 시황 별표 ---------- */
+.nw-txt { position: relative; }
+.nw-star { position: absolute; top: -4px; right: -6px; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--faint); border-radius: 50%; cursor: pointer; }
+.nw-star:hover { background: var(--hover); color: var(--sub); }
+.nw-star svg, .ar-star svg, .nw-chip-star svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.nw-star.on, .ar-star.on { color: #f5b301; }
+.nw-star.on svg, .ar-star.on svg { fill: currentColor; }
+.nw-card .nw-eyebrow, .nw-card .nw-title { padding-right: 26px; }
+.nw-chip-star { display: inline-flex; align-items: center; gap: 4px; }
+.nw-chip-star svg { width: 13px; height: 13px; stroke-width: 2.2; }
+.nw-chip-star.on svg { fill: currentColor; }
+.nw-hint { font-size: 12.5px; color: var(--faint); }
+.ar-star { width: 22px; height: 22px; color: #1d1d1f; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.ar-star svg { width: 21px; height: 21px; }
