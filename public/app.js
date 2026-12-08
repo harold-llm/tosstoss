@@ -1055,7 +1055,7 @@ function newsHtml() {
   const chips = `<div class="nw-chips">
     <button class="nw-chip${!cur ? ' on' : ''}" data-news-ch="">전체</button>
     ${chs.map((c) => `<button class="nw-chip${c === cur ? ' on' : ''}" data-news-ch="${esc(c)}">${esc(c)}</button>`).join('')}
-    <button class="nw-chip nw-chip-star${cur === STAR_CH ? ' on' : ''}" data-news-ch="${STAR_CH}">${STAR_SVG}별표</button>
+    <button class="nw-chip nw-chip-star${cur === STAR_CH ? ' on' : ''}" data-news-ch="${STAR_CH}" aria-label="별표" title="별표">${STAR_SVG}</button>
   </div>`;
   if (!S.news.loaded) return chips + '<div class="section"><div class="empty-sec">불러오는 중…</div></div>';
   if (!S.news.items.length) return chips + '<div class="section"><div class="empty-sec">아직 요약된 영상이 없어요</div></div>';
