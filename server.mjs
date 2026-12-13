@@ -101,7 +101,7 @@ const recordFail = (ip) => {
 // ---- 시세 ----
 const client = MOCK ? new MockClient() : new TossClient({ clientId: env.TOSS_CLIENT_ID, clientSecret: env.TOSS_CLIENT_SECRET, dataDir: DATA, log });
 // 시황: 유튜브 요약 Markdown 폴더 (선택)
-const news = new News(env.YT_SUMMARIES_DIR, env.YT_CHANNELS);
+const news = new News(env.YT_SUMMARIES_DIR, env.YT_CHANNELS, env.YT_CHIPS);
 if (env.YT_SUMMARIES_DIR && !news.enabled) console.warn('YT_SUMMARIES_DIR 폴더가 없어요. 시황 기능을 끕니다:', env.YT_SUMMARIES_DIR);
 else if (news.enabled) { try { log.info(`[news] 시황 요약 ${news.all().length}개`); } catch (e) { log.warn('[news] 요약 폴더를 읽지 못했어요', e.code || e.message); } }
 const market = new Market({ client, dataDir: DATA, log, defaultWatch: MOCK ? ['035420', '035720', 'TSLA', 'MSFT', 'QQQ', '069500'] : [] });
@@ -132,6 +132,8 @@ setInterval(() => {
 market.on('holdings', () => broadcast('holdings', market.holdings, 'owner'));
 market.on('meta', () => broadcast('meta', market.meta()));
 market.on('tags', (role = 'owner') => { const p = market.profile(role); broadcast('tags', { tags: p.tags, order: p.tagOrder }, role); });
+market.on('reads', (role = 'owner') => broadcast('reads', market.profile(role).reads, role));
+market.on('hidden', (role = 'owner') => broadcast('hidden', market.profile(role).hidden, role));
 market.on('stars', (role = 'owner') => broadcast('stars', market.profile(role).stars, role));
 market.on('symbols', () => { for (const role of new Set(sseClients.values())) broadcast('snapshot', market.snapshot(role), role); });
 
@@ -207,6 +209,8 @@ async function handler(req, res) {
     res.setHeader('Set-Cookie', `sid=${makeSession(role)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${TLS ? '; Secure' : ''}`);
     return json(res, 200, { ok: true });
   }
+  // 로그인된 채로 로그인 화면을 열면 앱으로 보낸다 (뒤로가기로 로그아웃된 것처럼 보이지 않게)
+  if (p === '/login.html' && sessionRole(cookies(req).sid)) { res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store', ...SEC_HEADERS }); return res.end(); }
   if (PUBLIC_FILES.has(p)) return serveFile(res, path.join(PUBLIC, p));
 
   const role = sessionRole(cookies(req).sid);
@@ -216,6 +220,7 @@ async function handler(req, res) {
     return res.end();
   }
 
+  if (p === '/api/session') return json(res, 200, { ok: true, role });
   if (p === '/api/logout' && req.method === 'POST') {
     res.setHeader('Set-Cookie', 'sid=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
     return json(res, 200, { ok: true });
@@ -232,13 +237,27 @@ async function handler(req, res) {
     return;
   }
   if (p === '/api/news') {
-    try { return json(res, 200, { ...news.list(), stars: prof.stars }); }
+    try { return json(res, 200, { ...news.list(), stars: prof.stars, reads: prof.reads, hidden: prof.hidden }); }
     catch (e) { log.warn('[news] 목록 실패', e.code || e.message); return json(res, 500, { error: '요약 폴더를 읽지 못했어요.' }); }
+  }
+  if (p === '/api/news/read' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    try { prof.markRead(body.ids); return json(res, 200, { ok: true }); }
+    catch (e) { return json(res, 400, { error: e.message }); }
   }
   if (p === '/api/news/star' && req.method === 'POST') {
     const body = await readBody(req).catch(() => ({}));
     try { prof.setStar(String(body.id || ''), !!body.on); return json(res, 200, { ok: true }); }
     catch (e) { return json(res, 400, { error: e.message }); }
+  }
+  if (p === '/api/news/hide' && req.method === 'POST') {
+    const body = await readBody(req).catch(() => ({}));
+    try { prof.setHidden(body.ids ?? String(body.id || ''), body.on !== false); return json(res, 200, { ok: true }); }
+    catch (e) { return json(res, 400, { error: e.message }); }
+  }
+  if (p === '/api/news/search') {
+    try { return json(res, 200, news.search(String(url.searchParams.get('q') || '').slice(0, 100), new Set(prof.hidden))); }
+    catch (e) { log.warn('[news] 검색 실패', e.code || e.message); return json(res, 500, { error: '검색하지 못했어요.' }); }
   }
   if (p === '/api/news/item') {
     const it = news.get(String(url.searchParams.get('id') || ''));

@@ -14,7 +14,7 @@ const S = {
   tagFilter: null,     // 선택된 태그 (관심/보유 탭 공통)
   tagOrder: [],        // 태그 표시 순위 (태그 탭에서 지정)
   me: { role: 'owner' }, // guest = 관심종목만 (보유·자산 탭 숨김)
-  news: { enabled: false, on: false, items: [], channel: null, loaded: 0, stars: new Set() }, // 시황 (유튜브 요약)
+  news: { enabled: false, on: false, items: [], channel: null, loaded: 0, stars: new Set(), reads: null, hidden: new Set() }, // 시황 (유튜브 요약)
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -246,6 +246,9 @@ function render() {
   document.body.classList.toggle('news-on', newsOn);
 
   $('#news-btn').hidden = !S.news.enabled;
+  // 시황 화면에서는 위 검색창이 요약 검색이 된다
+  $('#q').placeholder = newsOn ? '요약 검색' : '종목 추가';
+  if (!newsOn && S.news.q != null) { S.news.q = null; S.news.hits = null; $('#q').value = ''; }
   let html = '';
   if (newsOn) html = newsHtml();
   else if (S.tab === 'watch') html = sectionHtml('관심 종목', watchSyms, 'watch');
@@ -641,7 +644,7 @@ async function addWatch(symbol) {
 // ---------------- api / stream ----------------
 async function api(url, { method = 'GET', body } = {}) {
   const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
-  if (r.status === 401) { location.href = '/login.html'; throw new Error('unauthorized'); }
+  if (r.status === 401) { location.replace('/login.html'); throw new Error('unauthorized'); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
@@ -673,6 +676,8 @@ function connect() {
   });
   // 시황: 새 요약이 생기면 서버가 바로 밀어준다
   es.addEventListener('news', (e) => { applyNews(JSON.parse(e.data)); });
+  es.addEventListener('reads', (e) => { S.news.reads = new Set(JSON.parse(e.data)); updateUnread(); });
+  es.addEventListener('hidden', (e) => { S.news.hidden = new Set(JSON.parse(e.data)); refreshHidden(); });
   es.addEventListener('stars', (e) => { S.news.stars = new Set(JSON.parse(e.data)); refreshStars(); });
   es.addEventListener('ticks', (e) => {
     for (const q of JSON.parse(e.data)) {
@@ -701,7 +706,7 @@ function connect() {
   es.onerror = async () => {
     sseOk = false; renderStatus();
     // 세션 만료 확인
-    try { const r = await fetch('/api/state', { method: 'GET' }); if (r.status === 401) location.href = '/login.html'; } catch {}
+    try { const r = await fetch('/api/state', { method: 'GET' }); if (r.status === 401) location.replace('/login.html'); } catch {}
   };
 }
 
@@ -716,7 +721,7 @@ $('#news-btn').addEventListener('click', () => {
   // 시황 ↔ 관심종목 전환 (다른 탭에 있었으면 시황으로)
   S.news.on = !(S.news.on && S.tab === 'watch');
   S.tab = 'watch';
-  if (S.news.on) { loadNews(); markNewsSeen(); }
+  if (S.news.on) loadNews();
   render();
   scrollTo({ top: 0 });
 });
@@ -733,8 +738,11 @@ $('#lists').addEventListener('click', (e) => {
   if (dv) return editDivider(dv.dataset.div);
   const sb = e.target.closest('[data-star]');
   if (sb) return toggleStar(sb.dataset.star);
+  const hb = e.target.closest('[data-hide]');
+  if (hb) return hideNews(hb.dataset.hide);
+  if (e.target.closest('[data-news-clear]')) { $('#q').value = ''; return newsSearch(); }
   const nc = e.target.closest('[data-news-ch]');
-  if (nc) { S.news.channel = nc.dataset.newsCh || null; render(); return scrollTo({ top: 0 }); }
+  if (nc) { if (S.news.q) { S.news.q = ''; S.news.hits = null; $('#q').value = ''; } S.news.channel = nc.dataset.newsCh || null; render(); return scrollTo({ top: 0 }); }
   const na = e.target.closest('[data-news]');
   if (na) return openReader(na.dataset.news);
   const r = e.target.closest('.row, .arow');
@@ -904,14 +912,16 @@ $('#sheet').addEventListener('keydown', (e) => {
 });
 // 별표는 span 이라 키보드(Enter·Space)로도 누를 수 있게
 document.addEventListener('keydown', (e) => {
-  const sb = (e.key === 'Enter' || e.key === ' ') && e.target.closest?.('[data-star]');
-  if (sb) { e.preventDefault(); e.stopPropagation(); toggleStar(sb.dataset.star); }
+  const sb = (e.key === 'Enter' || e.key === ' ') && e.target.closest?.('[data-star], [data-hide]');
+  if (sb) { e.preventDefault(); e.stopPropagation(); sb.dataset.star ? toggleStar(sb.dataset.star) : hideNews(sb.dataset.hide); }
 }, true);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (reader) return closeReader(); if (S.detail) closeDetail(); $('#results').hidden = true; } });
 
-$('#q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 180); });
-$('#q').addEventListener('focus', () => { if ($('#q').value.trim()) doSearch(); });
+const newsMode = () => S.tab === 'watch' && S.news.on && S.news.enabled;
+$('#q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(newsMode() ? newsSearch : doSearch, newsMode() ? 250 : 180); });
+$('#q').addEventListener('focus', () => { if (!newsMode() && $('#q').value.trim()) doSearch(); });
 $('#q').addEventListener('keydown', (e) => {
+  if (newsMode()) { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(searchTimer); newsSearch(); $('#q').blur(); } return; }
   const btns = [...document.querySelectorAll('#results button')];
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
@@ -924,7 +934,7 @@ $('#q').addEventListener('keydown', (e) => {
 });
 $('#results').addEventListener('click', (e) => { const b = e.target.closest('[data-add]'); if (b) addWatch(b.dataset.add); });
 document.addEventListener('click', (e) => { if (!e.target.closest('.search')) $('#results').hidden = true; });
-$('#logout').addEventListener('click', async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login.html'; });
+$('#logout').addEventListener('click', async () => { await fetch('/api/logout', { method: 'POST' }); location.replace('/login.html'); });
 
 let lastW = innerWidth;
 addEventListener('resize', () => {
@@ -983,43 +993,67 @@ async function loadNews() {
   try { applyNews(await api('/api/news'), true); }
   catch { /* 네트워크 오류는 다음 주기에 다시 */ }
 }
-// 안 읽은 새 요약이 있으면 시황 버튼에 점 표시 (마지막으로 시황을 본 시점 기준)
-function markNewsSeen() {
-  const top = S.news.items[0]?.arrived || 0;
-  if (top > (+localStorage.getItem('newsSeen') || 0)) localStorage.setItem('newsSeen', top);
-  $('#news-btn').classList.remove('unread');
+// ---- 읽음 기록: 글을 열면 읽음. 시황 버튼에 안 읽은 글 수 표시 (계정별로 서버에 저장)
+// 지운 요약을 뺀, 이 계정에 보이는 요약
+const newsItems = () => S.news.items.filter((x) => !S.news.hidden.has(x.id));
+const isUnread = (id) => !!S.news.reads && !S.news.reads.has(id);
+function updateUnread() {
+  const n = S.news.reads ? newsItems().filter((x) => !S.news.reads.has(x.id)).length : 0;
+  const b = $('#news-btn');
+  b.classList.toggle('unread', n > 0);
+  b.dataset.count = n > 99 ? '99+' : String(n);
+  b.setAttribute('aria-label', n ? `시황, 안 읽은 글 ${n}개` : '시황');
+  for (const el of document.querySelectorAll('.nw-card[data-news]')) el.classList.toggle('unread', isUnread(el.dataset.news));
+}
+async function markRead(ids) {
+  ids = ids.filter((id) => !S.news.reads?.has(id));
+  if (!ids.length && S.news.reads) return;
+  S.news.reads = new Set([...(S.news.reads || []), ...ids]);
+  updateUnread();
+  for (let i = 0; i < Math.max(ids.length, 1); i += 300) {
+    try { await api('/api/news/read', { method: 'POST', body: { ids: ids.slice(i, i + 300) } }); } catch { /* 다음에 열 때 다시 */ }
+  }
 }
 function applyNews(d, quiet) {
   const prevIds = new Set(S.news.items.map((x) => x.id));
   S.news.enabled = !!d.enabled;
   S.news.items = d.items || [];
   S.news.order = d.channels || [];
+  S.news.chips = d.chips || null;
   if (Array.isArray(d.stars)) S.news.stars = new Set(d.stars);
+  if (Array.isArray(d.hidden)) S.news.hidden = new Set(d.hidden);
+  if (Array.isArray(d.reads)) S.news.reads = new Set(d.reads);
+  else if ('reads' in d && !S.news.reads) {
+    // 읽음 기록을 처음 시작할 때: 예전에 시황을 마지막으로 본 시점까지의 글은 읽은 것으로 친다
+    const seen = +localStorage.getItem('newsSeen') || 0;
+    markRead(S.news.items.filter((x) => x.arrived <= seen).map((x) => x.id));
+  }
   const fresh = S.news.loaded && !quiet ? S.news.items.filter((x) => !prevIds.has(x.id)).map((x) => x.id) : [];
   S.news.fresh = new Set(fresh);
   S.news.loaded = Date.now();
-  const seen = +localStorage.getItem('newsSeen') || 0;
-  if (S.news.on && S.tab === 'watch') markNewsSeen();
-  else $('#news-btn').classList.toggle('unread', (S.news.items[0]?.arrived || 0) > seen);
+  updateUnread();
   if (!S.news.enabled) S.news.on = false;
   if (sseOk || S.news.on) render(); // 첫 시세가 오기 전엔 빈 목록을 그리지 않는다
   else $('#news-btn').hidden = !S.news.enabled;
 }
 
 function newsChannels() {
+  if (S.news.chips) return S.news.chips; // .env 의 YT_CHIPS 로 고른 칩만
   const order = [...(S.news.order || [])]; // .env 의 YT_CHANNELS 순서 먼저, 나머지는 최근 글 순
-  for (const it of S.news.items) if (!order.includes(it.channel)) order.push(it.channel);
+  for (const it of newsItems()) if (!order.includes(it.channel)) order.push(it.channel);
   return order;
 }
-function newsCard(it) {
+function newsCard(it, snip) {
   const img = thumb(it.videoId);
-  return `<button class="nw-card${S.news.fresh?.has(it.id) ? ' fresh' : ''}" data-news="${esc(it.id)}">
+  const hl = S.news.q ? markWords : esc;
+  return `<button class="nw-card${S.news.fresh?.has(it.id) ? ' fresh' : ''}${isUnread(it.id) ? ' unread' : ''}" data-news="${esc(it.id)}">
     <div class="nw-thumb">${img ? `<img src="${img}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</div>
     <div class="nw-txt">
       ${starBtn(it.id)}
-      <div class="nw-eyebrow"><b>${esc(it.channel)}</b><span>${esc(relTime(it.arrived))}</span><span>${esc(KST(it.arrived, true))}</span></div>
-      <div class="nw-title">${esc(it.title)}</div>
-      ${it.oneLine ? `<div class="nw-one">${esc(it.oneLine)}</div>` : ''}
+      ${hideBtn(it.id)}
+      <div class="nw-eyebrow"><b>${esc(it.channel)}</b><span>${esc(relTime(it.arrived))}</span><span class="nw-date">${esc(KST(it.arrived, true).replace(/^\d{4}년 /, ''))}</span></div>
+      <div class="nw-title">${hl(it.title)}</div>
+      ${snip ? `<div class="nw-one nw-snip">${hl(snip)}</div>` : it.oneLine ? `<div class="nw-one">${hl(it.oneLine)}</div>` : ''}
     </div>
   </button>`;
 }
@@ -1048,20 +1082,83 @@ function refreshStars() {
   }
   if (S.news.on && S.news.channel === STAR_CH) render();
 }
+// ---- 지우기: 이 계정의 시황 목록에서만 숨긴다. 요약 파일(원본)은 그대로 두고, 바로 되돌릴 수 있다
+const TRASH_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l.9 12.2a1.5 1.5 0 0 0 1.5 1.3h6.2a1.5 1.5 0 0 0 1.5-1.3L17.5 7M10 11v6M14 11v6"/></svg>';
+function hideBtn(id, cls = 'nw-hide') {
+  return `<span class="${cls}" role="button" tabindex="0" data-hide="${esc(id)}" aria-label="시황에서 지우기" title="시황에서 지우기">${TRASH_SVG}</span>`;
+}
+async function setHidden(id, on) {
+  on ? S.news.hidden.add(id) : S.news.hidden.delete(id);
+  refreshHidden();
+  try { await api('/api/news/hide', { method: 'POST', body: { id, on } }); return true; }
+  catch (err) { on ? S.news.hidden.delete(id) : S.news.hidden.add(id); refreshHidden(); alert(err.message || '저장하지 못했어요'); return false; }
+}
+async function hideNews(id) {
+  if (reader?.id === id) closeReader();
+  if (await setHidden(id, true)) undoToast('요약을 지웠어요', () => setHidden(id, false));
+}
+function refreshHidden() {
+  if (reader && S.news.hidden.has(reader.id)) closeReader();
+  updateUnread();
+  if (S.news.on) render();
+}
+let toastTimer = 0;
+function undoToast(msg, undo) {
+  let t = $('#undo-toast');
+  if (!t) { t = document.createElement('div'); t.id = 'undo-toast'; t.className = 'undo-toast'; t.setAttribute('role', 'status'); document.body.append(t); }
+  t.innerHTML = `<span>${esc(msg)}</span><button type="button">되돌리기</button>`;
+  t.querySelector('button').onclick = () => { clearTimeout(toastTimer); t.classList.remove('show'); undo(); };
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
+}
+// 칩이 채널 이름이면 그 채널, 아니면(출연자 등) 제목에 그 말이 들어간 요약
+function chipMatch(chip) {
+  return S.news.items.some((x) => x.channel === chip) ? (x) => x.channel === chip : (x) => x.title.includes(chip);
+}
+// ---- 요약 검색: '전체' 목록(지운 글 제외)에서 제목·한 줄 요약·본문까지 찾는다
+let newsSeq = 0;
+async function newsSearch() {
+  const q = $('#q').value.trim().slice(0, 100);
+  const seq = ++newsSeq;
+  if (!q) { S.news.q = ''; S.news.hits = null; render(); return; }
+  try {
+    const r = await api('/api/news/search?q=' + encodeURIComponent(q));
+    if (seq !== newsSeq || !newsMode()) return;
+    S.news.q = q;
+    S.news.hits = new Map(r.map((x) => [x.id, x.snip]));
+  } catch (err) { if (seq === newsSeq) alert(err.message || '검색하지 못했어요'); return; }
+  render();
+  scrollTo({ top: 0 });
+}
+// 검색어를 노란색으로 표시 (원문에서 나눈 뒤 조각마다 이스케이프)
+function markWords(t) {
+  const words = S.news.q.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!words.length) return esc(t);
+  return String(t).split(new RegExp(`(${words.join('|')})`, 'gi')).map((x, i) => (i % 2 ? `<mark>${esc(x)}</mark>` : esc(x))).join('');
+}
 function newsHtml() {
   const chs = newsChannels();
   if (S.news.channel && S.news.channel !== STAR_CH && !chs.includes(S.news.channel)) S.news.channel = null;
-  const cur = S.news.channel;
+  const searching = !!(S.news.q && S.news.hits);
+  const cur = searching ? null : S.news.channel;
   const chips = `<div class="nw-chips">
     <button class="nw-chip${!cur ? ' on' : ''}" data-news-ch="">전체</button>
     ${chs.map((c) => `<button class="nw-chip${c === cur ? ' on' : ''}" data-news-ch="${esc(c)}">${esc(c)}</button>`).join('')}
     <button class="nw-chip nw-chip-star${cur === STAR_CH ? ' on' : ''}" data-news-ch="${STAR_CH}" aria-label="별표" title="별표">${STAR_SVG}</button>
   </div>`;
   if (!S.news.loaded) return chips + '<div class="section"><div class="empty-sec">불러오는 중…</div></div>';
-  if (!S.news.items.length) return chips + '<div class="section"><div class="empty-sec">아직 요약된 영상이 없어요</div></div>';
+  const items = newsItems();
+  if (searching) {
+    const found = items.filter((x) => S.news.hits.has(x.id));
+    const head = `<div class="nw-found"><span>‘${esc(S.news.q)}’ 검색 결과 ${found.length}개</span><button data-news-clear>검색 지우기</button></div>`;
+    if (!found.length) return chips + head + '<div class="section"><div class="empty-sec">맞는 요약이 없어요</div></div>';
+    return chips + head + `<section class="section nw-sec"><div class="nw-list">${found.map((x) => newsCard(x, S.news.hits.get(x.id))).join('')}</div></section>`;
+  }
+  if (!items.length) return chips + '<div class="section"><div class="empty-sec">아직 요약된 영상이 없어요</div></div>';
   // 채널로 묶지 않고 최신 영상부터 한 줄씩
-  const list = cur === STAR_CH ? S.news.items.filter((x) => S.news.stars.has(x.id))
-    : cur ? S.news.items.filter((x) => x.channel === cur) : S.news.items;
+  const list = cur === STAR_CH ? items.filter((x) => S.news.stars.has(x.id))
+    : cur ? items.filter(chipMatch(cur)) : items;
   if (cur === STAR_CH && !list.length) return chips + '<div class="section"><div class="empty-sec">별표한 요약이 없어요<br><span class="nw-hint">다시 볼 글의 ☆를 눌러 모아두세요</span></div></div>';
   return chips + `<section class="section nw-sec"><div class="nw-list">${list.map((x) => newsCard(x)).join('')}</div></section>`;
 }
@@ -1101,21 +1198,25 @@ function mdToHtml(md) {
 }
 
 let reader = null; // { id }
+let readerReturnY = 0; // 리더를 닫으면 돌아갈 목록 스크롤 위치
 // replace: 리더 안에서 다른 글로 넘어갈 때 (뒤로가기 기록을 쌓지 않음)
 async function openReader(id, replace) {
   const el = $('#reader');
   reader = { id };
   if (replace) history.replaceState({ reader: id }, '');
   else history.pushState({ reader: id }, '');
+  if (!document.documentElement.classList.contains('reading')) readerReturnY = scrollY;
   el.innerHTML = readerShell('<div class="ar-loading">불러오는 중…</div>');
   el.hidden = false;
-  el.scrollTop = 0;
   document.documentElement.classList.add('reading');
+  scrollTo(0, 0);
+  $('meta[name="theme-color"]')?.setAttribute('content', document.documentElement.dataset.theme === 'light' ? '#ffffff' : '#0d0e12');
   requestAnimationFrame(() => el.classList.add('show'));
   try {
     const it = await api('/api/news/item?id=' + encodeURIComponent(id));
     if (reader?.id !== id) return;
     el.innerHTML = readerShell(articleHtml(it));
+    markRead([id]);
     // 고화질 썸네일이 없는 영상은 기본 썸네일로
     const img = $('.ar-hero img', el);
     if (img) img.addEventListener('error', () => { img.src = thumb(it.videoId, 'hqdefault'); }, { once: true });
@@ -1133,7 +1234,7 @@ function readerShell(inner) {
 function articleHtml(it) {
   // 한 줄 요약은 부제로 쓰고 본문에서는 뺀다
   const body = it.body.replace(/^## 한 줄 요약\s*\n+[^\n]*\n*/m, '');
-  const others = S.news.items.filter((x) => x.channel === it.channel && x.id !== it.id).slice(0, 3);
+  const others = newsItems().filter((x) => x.channel === it.channel && x.id !== it.id).slice(0, 3);
   return `<article class="ar">
       <div class="ar-head">
         <div class="ar-eyebrow">${esc(it.channel)}</div>
@@ -1142,6 +1243,7 @@ function articleHtml(it) {
         ${it.oneLine ? `<div class="ar-sub">${mdInline(it.oneLine)}</div>` : ''}
         <div class="ar-share">
           ${starBtn(it.id, 'ar-star')}
+          ${hideBtn(it.id, 'ar-hide')}
           ${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" aria-label="YouTube에서 보기" title="YouTube에서 보기"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M23 7.2a3 3 0 0 0-2.1-2.1C19 4.6 12 4.6 12 4.6s-7 0-8.9.5A3 3 0 0 0 1 7.2 31 31 0 0 0 .6 12a31 31 0 0 0 .4 4.8 3 3 0 0 0 2.1 2.1c1.9.5 8.9.5 8.9.5s7 0 8.9-.5a3 3 0 0 0 2.1-2.1 31 31 0 0 0 .4-4.8 31 31 0 0 0-.4-4.8zM9.7 15.1V8.9l5.8 3.1-5.8 3.1z"/></svg></a>
           <button data-copy="${esc(it.url)}" aria-label="링크 복사" title="링크 복사"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></button>` : ''}
         </div>
@@ -1163,8 +1265,11 @@ function closeReader(fromPop) {
   reader = null;
   const el = $('#reader');
   el.classList.remove('show');
+  el.hidden = true;
+  el.innerHTML = '';
   document.documentElement.classList.remove('reading');
-  setTimeout(() => { if (!reader) { el.hidden = true; el.innerHTML = ''; } }, 220);
+  applyThemeColor();
+  scrollTo(0, readerReturnY);
 }
 addEventListener('popstate', (e) => {
   if (e.state?.reader) { if (!reader || reader.id !== e.state.reader) { history.back(); } return; }
@@ -1174,6 +1279,8 @@ $('#reader').addEventListener('click', async (e) => {
   if (e.target.closest('[data-reader-close]')) return closeReader();
   const sb = e.target.closest('[data-star]');
   if (sb) return toggleStar(sb.dataset.star);
+  const hb = e.target.closest('[data-hide]');
+  if (hb) return hideNews(hb.dataset.hide);
   const cp = e.target.closest('[data-copy]');
   if (cp) {
     try { await navigator.clipboard.writeText(cp.dataset.copy); cp.classList.add('done'); setTimeout(() => cp.classList.remove('done'), 1200); }
