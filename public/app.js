@@ -88,12 +88,12 @@ function tagPageHtml() {
         <span class="t-rank num">${i + 1}</span>
         <span class="t-name"><span class="tg">#${esc(x.tag)}</span>${x.auto ? '<span class="t-auto">자동</span>' : ''}</span>
         <span class="t-n">${x.n}종목</span>
-        <span class="t-acts">${x.auto ? '' : `<button class="t-btn" data-tm-rename="${esc(x.tag)}" aria-label="이름 바꾸기">이름</button><button class="t-btn danger" data-tm-del="${esc(x.tag)}" aria-label="삭제">삭제</button>`}</span>
-        ${GRIP}
+        <span class="t-acts">${x.auto || isGuest() ? '' : `<button class="t-btn" data-tm-rename="${esc(x.tag)}" aria-label="이름 바꾸기">이름</button><button class="t-btn danger" data-tm-del="${esc(x.tag)}" aria-label="삭제">삭제</button>`}</span>
+        ${isGuest() ? '' : GRIP}
       </div>`).join('')
     : `<div class="empty-sec">아직 태그가 없어요.<br>관심 탭에서 종목을 눌러 태그를 붙여보세요.</div>`;
   return `<section class="section"><div class="sec-head"><div>태그 순위<span>${list.length}</span></div></div>
-    <div class="t-help">위에 있는 태그일수록 종목 줄과 태그 목록에서 먼저 보여요. ≡를 끌어서 순위를 바꾸세요.</div>
+    <div class="t-help"${isGuest() ? ' hidden' : ''}>위에 있는 태그일수록 종목 줄과 태그 목록에서 먼저 보여요. ≡를 끌어서 순위를 바꾸세요.</div>
     ${body}</section>`;
 }
 
@@ -105,7 +105,9 @@ function rowTags(symbol) {
 
 const GRIP = `<span class="grip" data-grip aria-label="순서 변경"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 8h14M5 12h14M5 16h14"/></svg></span>`;
 // 관심 탭 + 기본순일 때만 드래그로 순서 변경
-const canReorder = () => S.tab === 'watch' && S.sort === 'default';
+const isGuest = () => S.me.role === 'guest'; // 보기 전용. 실제 차단은 서버가 한다
+const canEditSym = (s) => !isGuest() || (S.me.mine || []).includes(s);
+const canReorder = () => !isGuest() && S.tab === 'watch' && S.sort === 'default';
 
 // 미국 장 밖(데이/프리/애프터) 체결가: 정규장 종가 아래에 작게
 const extPx = (q) => (q.ext ? fmtPrice(q.ext.price, q.currency) : '');
@@ -150,7 +152,7 @@ function sectionHtml(title, allSymbols, kind) {
   } else if (!symbols.length) {
     body = `<div class="empty-sec">관심종목이 없어요.<br>위 검색창에서 이름이나 종목코드로 추가하세요.</div>`;
   } else if (S.sort === 'default') {
-    body = cols + layoutHtml(new Set(symbols), !f);
+    body = cols + layoutHtml(new Set(symbols), !f && !isGuest());
   } else {
     body = cols + sorted(symbols).map((q) => rowHtml(q)).join('');
   }
@@ -235,8 +237,11 @@ function setTagFilter(t) {
 function render() {
   if (drag) { drag.pendingRender = true; return; }
   const guest = S.me.role === 'guest';
-  if (guest && S.tab === 'asset') S.tab = 'watch';
-  $('#tabs [data-tab="asset"]').hidden = guest;
+  const noAssets = guest && !S.me.assets;
+  if (noAssets && S.tab === 'asset') S.tab = 'watch';
+  $('#tabs [data-tab="asset"]').hidden = noAssets;
+  if (guest && S.tab === 'tag') S.tab = 'watch';
+  $('#tabs [data-tab="tag"]').hidden = guest;
   $('#guest-badge').hidden = !guest;
   const watchSyms = S.watchlist;
   $('#cnt-watch').textContent = watchSyms.length || '';
@@ -247,7 +252,7 @@ function render() {
 
   $('#news-btn').hidden = !S.news.enabled;
   // 시황 화면에서는 위 검색창이 요약 검색이 된다
-  $('#q').placeholder = newsOn ? '요약 검색' : '종목 추가';
+  $('#q').placeholder = newsOn ? '검색' : '종목 추가';
   if (!newsOn && S.news.q != null) { S.news.q = null; S.news.hits = null; $('#q').value = ''; }
   let html = '';
   if (newsOn) html = newsHtml();
@@ -259,7 +264,19 @@ function render() {
   renderTagPanel();
 }
 
+// '3400만', '1.2억', '34,000,000원' 모두 받는다
+function parseKrw(t) {
+  t = String(t).replace(/[,\s원]/g, '');
+  if (!t) return '';
+  let v = 0, m;
+  if ((m = t.match(/^([\d.]+)억(.*)$/))) { v += Number(m[1]) * 1e8; t = m[2]; }
+  if ((m = t.match(/^([\d.]+)만(.*)$/))) { v += Number(m[1]) * 1e4; t = m[2]; }
+  if (t) { if (!/^[\d.]+$/.test(t)) return NaN; v += Number(t); }
+  return Math.round(v);
+}
 function renderSummary() {
+  if (S.assets) renderAssets(); // assets.js
+  if (S.trade) renderTrade(); // trade.js
   const s = S.holdings.summary;
   const el = $('#summary');
   if (!s || !S.holdings.items.length || S.tab !== 'asset') { el.hidden = true; return; }
@@ -269,10 +286,10 @@ function renderSummary() {
   const pctOf = (p, v) => (p == null || !v || v - p === 0 ? null : (p / (v - p)) * 100);
   const cell = (label, k, u, kCls, uCls) => `<div><label>${label}</label><div class="v num ${kCls || ''}">${k}</div><div class="v2 num ${uCls || ''}">${u}</div></div>`;
   el.innerHTML =
-    cell('국내 평가금액', fmtMoneyKr(krwV) + '원', '해외 ' + (usdV != null ? fmtPrice(usdV, 'USD') : '—')) +
+    cell('토스 국내 주식', fmtMoneyKr(krwV) + '원', '해외 ' + (usdV != null ? fmtPrice(usdV, 'USD') : '—')) +
     cell('오늘 손익 (국내)', fmtSigned(dK, 'KRW') + '원', fmtPct(pctOf(dK, krwV)), dir(dK), dir(dK)) +
     cell('오늘 손익 (해외)', fmtSigned(dU, 'USD'), fmtPct(pctOf(dU, usdV)), dir(dU), dir(dU)) +
-    cell('총 손익', fmtSigned(pK, 'KRW') + '원', fmtSigned(pU, 'USD'), dir(pK), dir(pU));
+    cell('토스 총 손익', fmtSigned(pK, 'KRW') + '원', fmtSigned(pU, 'USD'), dir(pK), dir(pU));
   el.hidden = false;
 }
 
@@ -394,7 +411,7 @@ function renderDetail() {
     </div>
     <div class="tag-edit" id="tag-edit"></div>
     <div class="sh-actions">
-      ${inWatch
+      ${inWatch && isGuest() ? (canEditSym(symbol) ? '<div class="spacer"></div><button class="btn danger" data-act="remove">관심종목 삭제</button>' : '') : inWatch
         ? `<button class="btn" data-act="up">▲ 위로</button><button class="btn" data-act="down">▼ 아래로</button><div class="spacer"></div><button class="btn danger" data-act="remove">관심종목 삭제</button>`
         : `<div class="spacer"></div><button class="btn primary" data-act="add">관심종목 추가</button>`}
     </div>`;
@@ -406,16 +423,17 @@ function renderDetail() {
 function renderTagEditor() {
   const el = $('#tag-edit');
   if (!el || !S.detail) return;
-  const sym = S.detail.symbol, mine = rankSort(S.tags[sym] || []), room = tagRoom(sym), auto = hasAutoUS(sym);
+  const sym = S.detail.symbol, mine = rankSort(S.tags[sym] || []), room = canEditSym(sym) && (!isGuest() || S.watchlist.includes(sym)) ? tagRoom(sym) : 0, auto = hasAutoUS(sym);
   const all = [...new Set(Object.values(S.tags).flat())].filter((t) => !mine.includes(t)).sort((a, b) => a.localeCompare(b, 'ko'));
   const typed = $('#tag-input')?.value || '';
+  if (!room && !mine.length && !auto) { el.innerHTML = ''; return; }
   el.innerHTML = `<label>태그</label>
     <div class="te-box">
       ${auto ? '<span class="tg big auto" title="미국 종목 자동 태그">#US</span>' : ''}
-      ${mine.map((t) => `<span class="tg big">#${esc(t)}<button data-untag="${esc(t)}" aria-label="${esc(t)} 삭제">×</button></span>`).join('')}
+      ${mine.map((t) => `<span class="tg big">#${esc(t)}${room ? `<button data-untag="${esc(t)}" aria-label="${esc(t)} 삭제">×</button>` : ''}</span>`).join('')}
       ${mine.length < room ? `<input id="tag-input" placeholder="${mine.length || auto ? `추가 (${mine.length + (auto ? 1 : 0)}/3)` : '태그 입력 후 Enter · 최대 3개'}" maxlength="20" autocomplete="off">` : ''}
     </div>
-    ${mine.length > room ? `<div class="te-over">태그는 #US 포함 3개까지 보여요. 하나를 지워주세요.</div>` : ''}
+    ${room && mine.length > room ? `<div class="te-over">태그는 #US 포함 3개까지 보여요. 하나를 지워주세요.</div>` : ''}
     ${all.length && mine.length < room ? `<div class="te-suggest">${all.slice(0, 12).map((t) => `<button class="tg" data-addtag="${esc(t)}">+ ${esc(t)}</button>`).join('')}</div>` : ''}`;
   const inp = $('#tag-input');
   if (inp) { inp.value = typed; }
@@ -668,7 +686,7 @@ function connect() {
   es.addEventListener('snapshot', (e) => {
     const d = JSON.parse(e.data);
     for (const q of d.quotes) applyQuote(q);
-    S.holdings = d.holdings; S.watchlist = d.watchlist; S.layout = d.layout || d.watchlist; S.meta = d.meta; S.tags = d.tags || {}; S.tagOrder = d.tagOrder || []; S.me = d.me || { role: 'owner' };
+    S.holdings = d.holdings; S.watchlist = d.watchlist; S.layout = d.layout || d.watchlist; S.meta = d.meta; S.tags = d.tags || {}; S.tagOrder = d.tagOrder || []; S.me = d.me || { role: 'owner' }; S.cash = d.cash || null;
     sseOk = true;
     render(); renderStatus();
     if (S.detail && !S.quotes.has(S.detail.symbol)) closeDetail();
@@ -695,6 +713,10 @@ function connect() {
     if (before !== S.holdings.items.map((h) => h.symbol + h.quantity).join()) render();
     else { renderSummary(); if (S.tab === 'asset') render(); }
   });
+  es.addEventListener('trade', (e) => { S.trade = JSON.parse(e.data); renderTrade(); });
+  es.addEventListener('assets', (e) => { S.assets = JSON.parse(e.data); renderAssets(); });
+  es.addEventListener('trade-notify', (e) => trToast(JSON.parse(e.data)));
+  es.addEventListener('cash', (e) => { S.cash = JSON.parse(e.data); });
   es.addEventListener('meta', (e) => { S.meta = JSON.parse(e.data); renderStatus(); });
   es.addEventListener('tags', (e) => {
     const t = JSON.parse(e.data);
@@ -756,6 +778,7 @@ async function addDivider() {
   catch (err) { alert(err.message); }
 }
 async function editDivider(id) {
+  if (isGuest()) return;
   const d = S.layout.find((x) => typeof x !== 'string' && x.div === id);
   if (!d) return;
   const name = prompt('구분선 이름 바꾸기 (비우면 삭제)', d.name);
@@ -1020,6 +1043,7 @@ function applyNews(d, quiet) {
   S.news.items = d.items || [];
   S.news.order = d.channels || [];
   S.news.chips = d.chips || null;
+  S.news.chipWith = d.chipWith || {};
   if (Array.isArray(d.stars)) S.news.stars = new Set(d.stars);
   if (Array.isArray(d.hidden)) S.news.hidden = new Set(d.hidden);
   if (Array.isArray(d.reads)) S.news.reads = new Set(d.reads);
@@ -1051,7 +1075,7 @@ function newsCard(it, snip) {
     <div class="nw-txt">
       ${starBtn(it.id)}
       ${hideBtn(it.id)}
-      <div class="nw-eyebrow"><b>${esc(it.channel)}</b><span>${esc(relTime(it.arrived))}</span><span class="nw-date">${esc(KST(it.arrived, true).replace(/^\d{4}년 /, ''))}</span></div>
+      <div class="nw-eyebrow"><b>${esc(it.channel)}</b><span>${esc(relTime(it.aired))}</span><span class="nw-date">${esc(KST(it.aired, true).replace(/^\d{4}년 /, ''))}</span></div>
       <div class="nw-title">${hl(it.title)}</div>
       ${snip ? `<div class="nw-one nw-snip">${hl(snip)}</div>` : it.oneLine ? `<div class="nw-one">${hl(it.oneLine)}</div>` : ''}
     </div>
@@ -1061,6 +1085,7 @@ function newsCard(it, snip) {
 const STAR_CH = '*star';
 const STAR_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z"/></svg>';
 function starBtn(id, cls = 'nw-star') {
+  if (isGuest()) return '';
   const on = S.news.stars.has(id);
   return `<span class="${cls}${on ? ' on' : ''}" role="button" tabindex="0" data-star="${esc(id)}" aria-pressed="${on}" aria-label="${on ? '별표 해제' : '별표'}" title="${on ? '별표 해제' : '별표'}">${STAR_SVG}</span>`;
 }
@@ -1085,6 +1110,7 @@ function refreshStars() {
 // ---- 지우기: 이 계정의 시황 목록에서만 숨긴다. 요약 파일(원본)은 그대로 두고, 바로 되돌릴 수 있다
 const TRASH_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l.9 12.2a1.5 1.5 0 0 0 1.5 1.3h6.2a1.5 1.5 0 0 0 1.5-1.3L17.5 7M10 11v6M14 11v6"/></svg>';
 function hideBtn(id, cls = 'nw-hide') {
+  if (isGuest()) return '';
   return `<span class="${cls}" role="button" tabindex="0" data-hide="${esc(id)}" aria-label="시황에서 지우기" title="시황에서 지우기">${TRASH_SVG}</span>`;
 }
 async function setHidden(id, on) {
@@ -1112,9 +1138,12 @@ function undoToast(msg, undo) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
 }
-// 칩이 채널 이름이면 그 채널, 아니면(출연자 등) 제목에 그 말이 들어간 요약
+// .env 의 YT_CHANNELS 에 있는 채널이면 그 채널만, 아니면(출연자 등) 채널이나 제목에 그 말이 있는 요약
+const ETC_CH = '__etc'; // '기타' 칩: 어느 칩에도 들지 않는 요약
 function chipMatch(chip) {
-  return S.news.items.some((x) => x.channel === chip) ? (x) => x.channel === chip : (x) => x.title.includes(chip);
+  if (chip === ETC_CH) { const m = newsChannels().map(chipMatch); return (x) => !m.some((f) => f(x)); }
+  const known = !S.news.chips || (S.news.order || []).includes(chip);
+  return (x) => x.channel === chip || S.news.chipWith?.[chip]?.includes(x.channel) || (!known && x.title.includes(chip));
 }
 // ---- 요약 검색: '전체' 목록(지운 글 제외)에서 제목·한 줄 요약·본문까지 찾는다
 let newsSeq = 0;
@@ -1139,13 +1168,14 @@ function markWords(t) {
 }
 function newsHtml() {
   const chs = newsChannels();
-  if (S.news.channel && S.news.channel !== STAR_CH && !chs.includes(S.news.channel)) S.news.channel = null;
+  if (S.news.channel && S.news.channel !== STAR_CH && !(S.news.channel === ETC_CH && S.news.chips) && !chs.includes(S.news.channel)) S.news.channel = null;
   const searching = !!(S.news.q && S.news.hits);
   const cur = searching ? null : S.news.channel;
   const chips = `<div class="nw-chips">
     <button class="nw-chip${!cur ? ' on' : ''}" data-news-ch="">전체</button>
     ${chs.map((c) => `<button class="nw-chip${c === cur ? ' on' : ''}" data-news-ch="${esc(c)}">${esc(c)}</button>`).join('')}
-    <button class="nw-chip nw-chip-star${cur === STAR_CH ? ' on' : ''}" data-news-ch="${STAR_CH}" aria-label="별표" title="별표">${STAR_SVG}</button>
+    ${S.news.chips ? `<button class="nw-chip${cur === ETC_CH ? ' on' : ''}" data-news-ch="${ETC_CH}">기타</button>` : ''}
+    ${isGuest() ? '' : `<button class="nw-chip nw-chip-star${cur === STAR_CH ? ' on' : ''}" data-news-ch="${STAR_CH}" aria-label="별표" title="별표">${STAR_SVG}</button>`}
   </div>`;
   if (!S.news.loaded) return chips + '<div class="section"><div class="empty-sec">불러오는 중…</div></div>';
   const items = newsItems();
@@ -1158,7 +1188,10 @@ function newsHtml() {
   if (!items.length) return chips + '<div class="section"><div class="empty-sec">아직 요약된 영상이 없어요</div></div>';
   // 채널로 묶지 않고 최신 영상부터 한 줄씩
   const list = cur === STAR_CH ? items.filter((x) => S.news.stars.has(x.id))
-    : cur ? items.filter(chipMatch(cur)) : items;
+    : cur ? items.filter(chipMatch(cur)) : !S.news.reads ? items : items.filter((x) => isUnread(x.id));
+  // '전체'는 안 읽은 글만. 읽은 글은 칩마다 모두 남아 있다
+  if (!cur && !list.length) return chips + `<div class="section"><div class="empty-sec">새 글을 모두 읽었어요</div></div>`;
+  if (cur === ETC_CH && !list.length) return chips + '<div class="section"><div class="empty-sec">다른 채널의 요약이 없어요</div></div>';
   if (cur === STAR_CH && !list.length) return chips + '<div class="section"><div class="empty-sec">별표한 요약이 없어요<br><span class="nw-hint">다시 볼 글의 ☆를 눌러 모아두세요</span></div></div>';
   return chips + `<section class="section nw-sec"><div class="nw-list">${list.map((x) => newsCard(x)).join('')}</div></section>`;
 }
@@ -1238,7 +1271,7 @@ function articleHtml(it) {
   return `<article class="ar">
       <div class="ar-head">
         <div class="ar-eyebrow">${esc(it.channel)}</div>
-        <div class="ar-date">${esc(KST(it.published, true))}</div>
+        <div class="ar-date">${esc(KST(it.aired, true))}</div>
         <h1 class="ar-h1">${esc(it.title)}</h1>
         ${it.oneLine ? `<div class="ar-sub">${mdInline(it.oneLine)}</div>` : ''}
         <div class="ar-share">
@@ -1249,12 +1282,12 @@ function articleHtml(it) {
         </div>
       </div>
       ${it.videoId ? `<figure class="ar-hero"><a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer"><img src="${thumb(it.videoId, 'maxresdefault')}" alt="" referrerpolicy="no-referrer"><span class="ar-play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span></a>
-        <figcaption>${esc(it.channel)} · ${esc(KST(it.published, true))} 게시 영상을 자막 기반으로 자동 요약했어요. 수치에 오류가 있을 수 있어요.</figcaption></figure>` : ''}
+        <figcaption>${esc(it.channel)} · ${esc(KST(it.aired, true))} 영상을 자막 기반으로 자동 요약했어요. 수치에 오류가 있을 수 있어요.</figcaption></figure>` : ''}
       <div class="ar-body">${mdToHtml(body)}</div>
       ${others.length ? `<section class="ar-more"><h2 class="ar-more-h">${esc(it.channel)}의 다른 요약</h2>
         ${others.map((x) => `<button class="ar-more-item" data-news="${esc(x.id)}">
           <div class="ar-more-img">${x.videoId ? `<img src="${thumb(x.videoId)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</div>
-          <div><div class="ar-more-date">${esc(KST(x.arrived))}</div><div class="ar-more-t">${esc(x.title)}</div></div>
+          <div><div class="ar-more-date">${esc(KST(x.aired))}</div><div class="ar-more-t">${esc(x.title)}</div></div>
         </button>`).join('')}
       </section>` : ''}
     </article>`;
@@ -1269,6 +1302,7 @@ function closeReader(fromPop) {
   el.innerHTML = '';
   document.documentElement.classList.remove('reading');
   applyThemeColor();
+  if (newsMode() && !S.news.channel && !S.news.q) render(); // 방금 읽은 글을 '전체'에서 뺀다
   scrollTo(0, readerReturnY);
 }
 addEventListener('popstate', (e) => {

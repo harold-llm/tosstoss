@@ -9,6 +9,10 @@ import { TossClient } from './lib/toss.mjs';
 import { MockClient } from './lib/mock.mjs';
 import { Market } from './lib/market.mjs';
 import { News } from './lib/news.mjs';
+import { Trader } from './lib/trader.mjs';
+import { Assets } from './lib/assets.mjs';
+import { Macro } from './lib/report.mjs';
+import { execFile } from 'node:child_process';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(ROOT, process.env.MOCK === '1' ? 'data-mock' : 'data');
@@ -28,8 +32,11 @@ const PORT = Number(env.PORT || 8742);
 const HOST = env.HOST || '0.0.0.0';
 const MOCK = env.MOCK === '1';
 const PASSWORD = env.APP_PASSWORD || '';
-// 게스트: 관심종목만 (보유·자산 비공개). GUEST_PASSWORD 를 설정해야 켜짐
+// 게스트: 보기 전용 (보유·자산 비공개). 종목 추가, 직접 추가한 종목의 태그·삭제만 가능. GUEST_PASSWORD 를 설정해야 켜짐
 const GUEST_PASSWORD = env.GUEST_PASSWORD || '';
+// 게스트에게 자산 탭도 보여줄지 (보기만). 1 을 직접 넣어야만 켜짐
+const GUEST_ASSETS = env.GUEST_ASSETS === '1';
+const ASSET_ROLE = GUEST_ASSETS ? undefined : 'owner'; // undefined = 모두에게
 const TLS = env.TLS_CERT && env.TLS_KEY;
 const log = { info: (...a) => console.log(new Date().toISOString(), ...a), warn: (...a) => console.warn(new Date().toISOString(), ...a) };
 
@@ -106,6 +113,13 @@ if (env.YT_SUMMARIES_DIR && !news.enabled) console.warn('YT_SUMMARIES_DIR 폴더
 else if (news.enabled) { try { log.info(`[news] 시황 요약 ${news.all().length}개`); } catch (e) { log.warn('[news] 요약 폴더를 읽지 못했어요', e.code || e.message); } }
 const market = new Market({ client, dataDir: DATA, log, defaultWatch: MOCK ? ['035420', '035720', 'TSLA', 'MSFT', 'QQQ', '069500'] : [] });
 
+// 자동매매 (주인 전용). 실전 모드는 .env 에 TRADE_LIVE=1 을 직접 넣어야만 켤 수 있다
+const trader = new Trader({ market, client, dataDir: DATA, log, liveAllowed: !MOCK && env.TRADE_LIVE === '1' });
+// 전체 금융 자산 (주인 전용): 토스 + 직접 입력한 다른 증권사·금
+const assets = new Assets({ market, client, dataDir: DATA, log, macro: new Macro({ log, ...(MOCK ? { load: (s) => client.macro(s) } : {}) }) });
+market.guestAssets = GUEST_ASSETS;
+market.extraSymbols = () => [...trader.symbols(), ...assets.symbols()];
+
 // ---- SSE 브로드캐스트 (틱은 250ms 단위로 묶어서 전송) ----
 // 클라이언트별 역할을 기억해서, 게스트에게는 자기 관심종목 시세만 보낸다
 const sseClients = new Map(); // res -> role
@@ -129,11 +143,23 @@ setInterval(() => {
   }
   pendingTicks = new Map();
 }, 250);
-market.on('holdings', () => broadcast('holdings', market.holdings, 'owner'));
+assets.on('change', (v) => broadcast('assets', v, ASSET_ROLE));
+trader.on('change', () => broadcast('trade', trader.state(), ASSET_ROLE));
+trader.on('notify', (n) => {
+  broadcast('trade-notify', n, 'owner');
+  // 실제 주문·멈춤은 맥 알림으로도 보낸다
+  if (n.important && !MOCK && process.platform === 'darwin') execFile('/usr/bin/osascript', ['-e', 'on run a', '-e', 'display notification (item 1 of a) with title "Cash flow matters 자동매매"', '-e', 'end run', n.msg], () => {});
+});
+market.on('holdings', () => broadcast('holdings', market.holdings, ASSET_ROLE));
 market.on('meta', () => broadcast('meta', market.meta()));
-market.on('tags', (role = 'owner') => { const p = market.profile(role); broadcast('tags', { tags: p.tags, order: p.tagOrder }, role); });
+market.on('tags', (role = 'owner') => {
+  const g = market.guestView();
+  broadcast('tags', { tags: g.tags, order: g.tagOrder }, 'guest');
+  if (role === 'owner') { const p = market.profile(role); broadcast('tags', { tags: p.tags, order: p.tagOrder }, role); }
+});
 market.on('reads', (role = 'owner') => broadcast('reads', market.profile(role).reads, role));
-market.on('hidden', (role = 'owner') => broadcast('hidden', market.profile(role).hidden, role));
+market.on('cash', (role = 'owner') => { if (role === 'owner') broadcast('cash', market.profile(role).cash, role); });
+market.on('hidden', () => broadcast('hidden', market.profile('owner').hidden, 'owner'));
 market.on('stars', (role = 'owner') => broadcast('stars', market.profile(role).stars, role));
 market.on('symbols', () => { for (const role of new Set(sseClients.values())) broadcast('snapshot', market.snapshot(role), role); });
 
@@ -150,7 +176,7 @@ const checkNews = () => {
     if (sig === newsSig) return;
     const first = !newsSig;
     newsSig = sig;
-    if (!first) { log.info(`[news] 시황 갱신 ${list.items.length}개`); broadcast('news', list); }
+    if (!first) { log.info(`[news] 시황 갱신 ${list.items.length}개`); broadcast('news', list, 'owner'); }
   }, 800); // 요약기가 파일을 쓰는 중일 수 있어 잠깐 기다렸다가 읽기
 };
 if (news.enabled) {
@@ -194,6 +220,8 @@ const serveFile = (res, file, extraHeaders = {}) => {
 
 const PUBLIC_FILES = new Set(['/login.html', '/login.js', '/theme.js', '/style.css', '/icon.svg', '/manifest.webmanifest']);
 
+const GUEST_WRITES = new Set(['POST /api/watchlist', 'DELETE /api/watchlist', 'POST /api/tags']);
+
 async function handler(req, res) {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -226,18 +254,24 @@ async function handler(req, res) {
     return json(res, 200, { ok: true });
   }
   const prof = market.profile(role);
+  // 게스트가 바꿀 수 있는 것은 여기 적힌 것뿐이다. 새 기능을 만들어도 기본은 막힘
+  if (role === 'guest' && req.method !== 'GET' && !GUEST_WRITES.has(`${req.method} ${p}`)) return json(res, 403, { error: '보기 전용이에요.' });
   if (p === '/api/state') return json(res, 200, market.snapshot(role));
   if (p === '/api/stream') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...SEC_HEADERS });
     res.write('retry: 3000\n\n');
     send(res, 'build', BUILD);
     send(res, 'snapshot', market.snapshot(role));
+    if (role === 'owner' || GUEST_ASSETS) { send(res, 'trade', trader.state()); send(res, 'assets', assets.view()); }
     sseClients.set(res, role);
     req.on('close', () => sseClients.delete(res));
     return;
   }
+  // 시황은 주인만 본다. 게스트 화면에는 꺼진 것으로 알려 버튼이 나오지 않게 한다
+  if (role !== 'owner' && p === '/api/news') return json(res, 200, { enabled: false, items: [] });
+  if (role !== 'owner' && p.startsWith('/api/news/')) return json(res, 403, { error: '권한이 없어요.' });
   if (p === '/api/news') {
-    try { return json(res, 200, { ...news.list(), stars: prof.stars, reads: prof.reads, hidden: prof.hidden }); }
+    try { return json(res, 200, { ...news.list(), stars: prof.stars, reads: prof.reads, hidden: market.profile('owner').hidden }); }
     catch (e) { log.warn('[news] 목록 실패', e.code || e.message); return json(res, 500, { error: '요약 폴더를 읽지 못했어요.' }); }
   }
   if (p === '/api/news/read' && req.method === 'POST') {
@@ -250,13 +284,57 @@ async function handler(req, res) {
     try { prof.setStar(String(body.id || ''), !!body.on); return json(res, 200, { ok: true }); }
     catch (e) { return json(res, 400, { error: e.message }); }
   }
+  if (p.startsWith('/api/assets/')) {
+    if (p === '/api/assets/history' && req.method === 'GET' && (role === 'owner' || GUEST_ASSETS)) return json(res, 200, assets.history);
+    if (role !== 'owner') return json(res, 403, { error: '권한이 없어요.' });
+    if (req.method !== 'POST') return json(res, 405, { error: '잘못된 요청이에요.' });
+    try {
+      const body = await readBody(req);
+      if (p === '/api/assets/save') await assets.save(body);
+      else if (p === '/api/assets/delete') assets.remove(String(body.id));
+      else if (p === '/api/assets/plan') assets.savePlan(body);
+      else if (p === '/api/assets/plan-delete') assets.removePlan(String(body.id));
+      else if (p === '/api/assets/reserve') assets.setReserve(body.krw);
+      else if (p === '/api/assets/move') assets.move(String(body.id));
+      else return json(res, 404, { error: '없는 기능이에요.' });
+      return json(res, 200, assets.view());
+    } catch (e) { return json(res, 400, { error: e.message }); }
+  }
+  if (p.startsWith('/api/trade/')) {
+    if (role !== 'owner') return json(res, 403, { error: '권한이 없어요.' });
+    if (req.method !== 'POST') return json(res, 405, { error: '잘못된 요청이에요.' });
+    try {
+      const body = await readBody(req);
+      if (p === '/api/trade/mode') {
+        // 로그인된 기기를 누가 만지더라도 실전을 켤 수 없게 비밀번호를 다시 확인 (실패 횟수 제한은 로그인과 공유)
+        if (body.mode === 'live') {
+          const ip = clientIp(req);
+          if (locked(ip)) return json(res, 429, { error: '시도가 너무 많아요. 15분 후 다시 시도하세요.' });
+          if (!pwEq(body.password || '', PASSWORD)) { recordFail(ip); return json(res, 403, { error: '비밀번호가 틀렸어요.' }); }
+        }
+        trader.setMode(body.mode);
+      } else if (p === '/api/trade/limits') trader.setLimits(body);
+      else if (p === '/api/trade/rule') await trader.saveRule(body);
+      else if (p === '/api/trade/toggle') trader.toggleRule(String(body.id), body.on === true);
+      else if (p === '/api/trade/delete') trader.removeRule(String(body.id));
+      else if (p === '/api/trade/reset-paper') trader.resetPaper();
+      else return json(res, 404, { error: '없는 기능이에요.' });
+      return json(res, 200, trader.state());
+    } catch (e) { return json(res, 400, { error: e.message }); }
+  }
+  if (p === '/api/cash' && req.method === 'POST') {
+    if (role !== 'owner') return json(res, 403, { error: '권한이 없어요.' });
+    const body = await readBody(req).catch(() => ({}));
+    try { prof.setCash(body.krw); assets.tick(); return json(res, 200, { ok: true }); }
+    catch (e) { return json(res, 400, { error: e.message }); }
+  }
   if (p === '/api/news/hide' && req.method === 'POST') {
     const body = await readBody(req).catch(() => ({}));
     try { prof.setHidden(body.ids ?? String(body.id || ''), body.on !== false); return json(res, 200, { ok: true }); }
     catch (e) { return json(res, 400, { error: e.message }); }
   }
   if (p === '/api/news/search') {
-    try { return json(res, 200, news.search(String(url.searchParams.get('q') || '').slice(0, 100), new Set(prof.hidden))); }
+    try { return json(res, 200, news.search(String(url.searchParams.get('q') || '').slice(0, 100), new Set(market.profile('owner').hidden))); }
     catch (e) { log.warn('[news] 검색 실패', e.code || e.message); return json(res, 500, { error: '검색하지 못했어요.' }); }
   }
   if (p === '/api/news/item') {
@@ -271,6 +349,10 @@ async function handler(req, res) {
   if (p === '/api/watchlist' && req.method === 'POST') {
     const body = await readBody(req).catch(() => ({}));
     try {
+      if (role === 'guest') {
+        if (body.order || body.move) return json(res, 403, { error: '보기 전용이에요.' });
+        if (market.guestView().watchlist.includes(String(body.symbol || '').trim().toUpperCase())) return json(res, 400, { error: '이미 목록에 있는 종목이에요.' });
+      }
       if (Array.isArray(body.order)) prof.setWatchOrder(body.order.map(String));
       else if (body.move) prof.moveWatch(String(body.symbol), body.move > 0 ? 1 : -1);
       else await prof.addWatch(String(body.symbol || '').trim());
@@ -305,15 +387,21 @@ async function handler(req, res) {
   }
   if (p === '/api/tags' && req.method === 'POST') {
     const body = await readBody(req).catch(() => ({}));
+    if (role === 'guest' && !market.guestView().mine.includes(String(body.symbol))) return json(res, 403, { error: '직접 추가한 종목에만 태그를 붙일 수 있어요.' });
     try { prof.setTags(String(body.symbol || ''), body.tags); return json(res, 200, { ok: true }); }
     catch (e) { return json(res, 400, { error: e.message }); }
   }
   if (p === '/api/watchlist' && req.method === 'DELETE') {
-    await prof.removeWatch(String(url.searchParams.get('symbol')));
+    const sym = String(url.searchParams.get('symbol'));
+    if (role === 'guest') {
+      if (!market.guestView().mine.includes(sym)) return json(res, 403, { error: '직접 추가한 종목만 지울 수 있어요.' });
+      if (prof.tags[sym]) prof.setTags(sym, []);
+    }
+    await prof.removeWatch(sym);
     return json(res, 200, { ok: true });
   }
   if (p === '/' || p === '/index.html') return serveFile(res, path.join(PUBLIC, 'index.html'));
-  if (p === '/app.js') return serveFile(res, path.join(PUBLIC, 'app.js'));
+  if (p === '/app.js' || p === '/trade.js' || p === '/assets.js' || p === '/report.js') return serveFile(res, path.join(PUBLIC, p));
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SEC_HEADERS });
   res.end('Not found');
 }
@@ -326,6 +414,8 @@ server.requestTimeout = 0; // SSE 장기 연결 허용
 server.listen(PORT, HOST, () => {
   log.info(`대시보드 실행: ${TLS ? 'https' : 'http'}://localhost:${PORT}  (${MOCK ? '목업 데이터' : '토스증권 실시간'})`);
   market.start().catch((e) => log.warn('[market] 시작 실패', e));
+  trader.start();
+  assets.start();
 });
 
 const shutdown = () => { log.info('종료'); server.close(); process.exit(0); };
